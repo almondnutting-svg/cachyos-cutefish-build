@@ -1,0 +1,17 @@
+name: static-check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Bash syntax and project checks
+        run: ./tests/test-static.sh
+      - name: ShellCheck
+        run: shellcheck -x -S error scripts/*.sh scripts/lib/*.sh install.sh doctor.sh rollback.sh uninstall.sh recover.sh tests/*.sh
