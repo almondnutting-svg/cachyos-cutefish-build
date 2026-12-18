@@ -1,40 +1,21 @@
 # Cutefish CachyOS Installer
 
-**Revision 0.1.4 — source-based installer for current upstream Cutefish Wayland on x86_64 CachyOS/Arch Linux.**
+**Revision 0.2.0 — source-based installer for current upstream Cutefish Wayland on x86_64 CachyOS/Arch Linux.**
 
 This project builds official Cutefish repositories from source and installs the selected components into `/usr`. It is designed to be launched by a normal user from a TTY; `sudo` is requested only for pacman and narrowly scoped system operations.
 
 > **Read before running:** Cutefish is its own Wayland compositor, not a desktop session inside Niri, Hyprland, KWin, Mutter or X11. It needs kernel modesetting plus a working EGL/OpenGL ES 2 driver. The full source build is heavy. The installer does not promise that every rolling CachyOS snapshot or every GPU will work.
 
-## What 0.1.4 changes
+## What 0.2.0 changes
 
-See [AUDIT-REPORT.md](AUDIT-REPORT.md) for the review scope, regression coverage and remaining unverified items.
-For in-place upgrades from earlier installer releases, read [MIGRATION-0.1.4.md](MIGRATION-0.1.4.md).
+See [CHANGELOG.md](CHANGELOG.md), [../docs/ENGINEERING-DECISIONS.md](../docs/ENGINEERING-DECISIONS.md), and [../docs/UPSTREAM-MAP-2026-12-18.md](../docs/UPSTREAM-MAP-2026-12-18.md) for the complete technical record.
 
-- Corrected Arch package mapping: package `pcre2` provides pkg-config module `libpcre2-8`; `libxcursor` provides module `xcursor`.
-- No-snapshot rollback is a no-op unless Cutefish DM is actually selected/enabled/active.
-- Recovery never recursively deletes a non-empty transaction directory that lacks a valid journal.
-- Existing unowned system files are never overwritten; only manifest-tracked files from a prior installer run may be replaced.
-- Workspace preparation no longer chmods pre-existing folders and refuses ambiguous or unsafe workspace paths.
-- New install transaction journals and backups are kept in root-owned mode-0700 directories.
-- A missing display-manager snapshot never changes the default boot target unless `--emergency-multi-user` is explicitly requested.
-- Split current build manifests from cumulative ownership manifests so upgrades do not lose uninstall tracking for older installed paths.
-- Serializes all installer operations for the current user even when different workspaces are configured, and validates inherited lock descriptors in child scripts.
-- Prevents live CMake build manifests from being mistaken for previously installed files; legacy ownership is read only from durable installer state.
-- Refuses display-manager reconfiguration/rollback after the user has changed the DM alias or default boot target since the original snapshot; successful rollback consumes that snapshot so it cannot undo a later user choice.
-
-- Fixes the uninstaller's path-traversal vulnerability and refuses paths outside `/usr`; `/etc` is preserved unless explicitly purged.
-- Never executes upstream CMake install scripts as root. CMake installs into a private `DESTDIR`; the installer validates all staged paths and symlinks, rejects special files and package-owned collisions, and installs through an atomic per-file transaction.
-- Keeps a root-owned transaction journal and backup so `./recover.sh` can undo an interrupted staged install.
-- Corrects the component build order to match the current official Cutefish build guide.
-- Adds comprehensive `pkg-config` checks for the selected components before the long build begins.
-- Caps Ninja jobs—including upstream Skia/PDFium helper builds—to the selected `--jobs` value. Automatic parallelism is one job below 8 GiB effective memory and capped at four otherwise.
-- Saves profile, jobs, Computer Use selection and build type so update/resume commands retain the original configuration.
-- Verifies every source checkout's exact `https://github.com/cutefishos/<repo>.git` origin and valid Git HEAD before building or updating.
-- Builds the optional Computer Use server from an isolated source export, removes only the Debian-specific Cargo config from that export, and uses `--locked` when a `Cargo.lock` exists.
-- Makes Cutefish DM activation explicit with `--enable-dm`; by default the existing display manager is left untouched.
-- Preserves more of the previous display-manager enable/mask state and automatically attempts rollback if the DM transition fails.
-- Adds GPU readiness checks for GBM EGL and OpenGL ES before DM switching, plus a dedicated interrupted-transaction recovery command.
+- **Fixed privilege tests & transaction root validation:** Removed broken non-root `sudo` mock behavior in `tests/test-static.sh` that caused `./install.sh` to fail at Step 2 (`Could not create root-owned transaction directory`), and added isolated `unshare -Ur` / `unshare -Urm` overlayfs tests.
+- **Added validated `/etc` staging & `icons` manifest synthesis:** Upstream `cutefish-core`, `cutefish-compositor`, `cutefish-dm`, and `calendar` install files into `/etc` (`/etc/pam.d/`, `/etc/fonts/conf.d/`, `/etc/xdg/autostart/`), and `icons` installs via CMake `install(SCRIPT ...)`. Both are now cleanly staged, validated, fingerprinted, and protected by `--purge-etc` on uninstall.
+- **Added Arch/CachyOS PAM compatibility for `cutefish-dm`:** Ships reviewed patch `patches/cutefish-dm/0001-arch-pam-system-auth.patch` so `cutefish-dm` uses `system-login`/`pam_unix`/`pam_systemd` instead of Debian's missing `common-auth`.
+- **Corrected Arch/CachyOS package & toolchain mappings:** Uses `libxkbcommon` (not `xkbcommon`), handles `zlib-ng-compat` providing `zlib` without conflict, adds `bzip2`, `xz`, `binutils`, `inter-font`, `/usr/lib/qt6/bin` (`qtpaths6`), and builds SHA-256 verified `lzfse-1.0` (`scripts/fetch-lzfse.sh`) for `filemanager` if not already installed.
+- **Fixed `doctor.sh` GPU check and `configure.sh` active-session safety:** Uses `eglinfo -p gbm` (not `--display gbm`), fixes `configure.sh` single-quote syntax, and removes `--now` from `configure.sh` so enabling Cutefish DM for next boot never kills your running desktop session.
+- **Low-memory `/tmp` protection:** Redirects `TMPDIR` to `$CUTEFISH_WORKDIR/tmp` on disk rather than a small `/tmp` tmpfs, and enforces `--jobs` across CMake, Ninja, Make, Zig, and Cargo.
 
 ## Included components
 
@@ -58,26 +39,22 @@ The build fetches and compiles Skia and PDFium, so a first full build can take a
 
 Download both the ZIP and checksum file, or the TAR.GZ and checksum file, into the same directory. Verify the archive before extracting it.
 
-### TAR.GZ route
+### From the repository checkout (recommended)
 
 ```bash
-cd ~/Downloads
-sha256sum --check --ignore-missing cutefish-cachyos-installer-0.1.4.sha256
-tar -xzf cutefish-cachyos-installer-0.1.4.tar.gz
-cd cutefish-cachyos-installer
-chmod +x install.sh doctor.sh rollback.sh uninstall.sh recover.sh scripts/*.sh
+cd ~/cachyos-cutefish-build/installer
 ./doctor.sh --preflight
 ./install.sh --profile full --jobs 1 --no-switch
 ./doctor.sh --dm-ready
 ./scripts/configure.sh
 ```
 
-### ZIP route
+### From release archives (TAR.GZ / ZIP)
 
 ```bash
 cd ~/Downloads
-sha256sum --check --ignore-missing cutefish-cachyos-installer-0.1.4.sha256
-unzip -o cutefish-cachyos-installer-0.1.4.zip
+sha256sum --check --ignore-missing cutefish-cachyos-installer-0.2.0.sha256
+tar -xzf cutefish-cachyos-installer-0.2.0.tar.gz   # or: unzip -o cutefish-cachyos-installer-0.2.0.zip
 cd cutefish-cachyos-installer
 chmod +x install.sh doctor.sh rollback.sh uninstall.sh recover.sh scripts/*.sh
 ./doctor.sh --preflight
@@ -178,7 +155,7 @@ This installer follows the current official sources, repository list, requiremen
 - <https://cutefish.org/docs/architecture/>
 - <https://github.com/cutefishos>
 
-Upstream documents Debian 13 as its development/test platform. Arch/CachyOS package names are mapped in `config/`; rolling-release ABI/compiler changes can still require fixes. The installer has static and mocked safety tests, but it has **not** been end-to-end compiled or boot-tested on your laptop. Successful package resolution, Skia/PDFium compilation, PAM authentication, compositor startup and display-manager login must still be confirmed on real CachyOS hardware.
+Upstream documents Debian 13 as its development/test platform. Arch/CachyOS package names are mapped in `config/` and reviewed compatibility patches live in `patches/`; rolling-release ABI/compiler changes (such as Clang 23 and FFmpeg 9.1 on current CachyOS) can still expose upstream build issues. Static, namespace, and isolated overlayfs integration tests all pass, and `lzfse-1.0` + `cutefish-dm` PAM patching were compiled/verified, **but a complete 20-component Cutefish CMake/Skia/PDFium build, live host installation, and graphical Cutefish DM login have NOT yet been executed on this hardware.**
 
 ## License
 

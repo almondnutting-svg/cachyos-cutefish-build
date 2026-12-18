@@ -1,6 +1,7 @@
 # Arch/CachyOS packages for mandatory + recommended Cutefish components.
 # Current upstream module list: https://cutefish.org/docs/building/
 base-devel
+binutils
 git
 cmake
 ninja
@@ -19,7 +20,7 @@ libinput
 seatd
 systemd-libs
 pam
-xkbcommon
+libxkbcommon
 fontconfig
 freetype2
 harfbuzz
@@ -28,6 +29,8 @@ expat
 libpng
 libjpeg-turbo
 zlib
+bzip2
+xz
 libwebp
 libtiff
 libheif

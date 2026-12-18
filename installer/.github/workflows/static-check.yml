@@ -11,7 +11,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install ShellCheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
-      - name: Bash syntax and project checks
+      - name: Bash syntax and static/namespace safety tests
         run: ./tests/test-static.sh
+      - name: Isolated integration tests
+        run: ./tests/test-integration.sh
       - name: ShellCheck
-        run: shellcheck -x -S error scripts/*.sh scripts/lib/*.sh install.sh doctor.sh rollback.sh uninstall.sh recover.sh tests/*.sh
+        run: shellcheck -x -S warning scripts/*.sh scripts/lib/*.sh install.sh doctor.sh rollback.sh uninstall.sh recover.sh tests/*.sh

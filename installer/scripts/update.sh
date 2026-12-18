@@ -26,6 +26,7 @@ while (($#)); do
         *) cf_die "Unknown update option: $1" ;;
     esac
 done
+
 cf_require_nonroot
 cf_validate_config
 cf_prepare_workspace
@@ -35,10 +36,13 @@ cf_trap_errors
 cf_check_arch_linux
 cf_require_sudo
 cf_save_config
-cf_log 'Ensuring all selected official repositories exist and have the expected origin.'
+cf_log "Ensuring all selected official repositories exist and have the expected origin (profile=${CUTEFISH_PROFILE}, jobs=${JOBS}, computer_use=${WITH_COMPUTER_USE})."
 cf_clone_sources
 cf_update_sources
 cf_log 'Rebuilding components whose source/configuration fingerprints changed.'
-"$SCRIPT_DIR/build.sh"
+build_args=(--profile "$CUTEFISH_PROFILE" --jobs "$JOBS")
+if (( WITH_COMPUTER_USE )); then build_args+=(--with-computer-use); else build_args+=(--no-computer-use); fi
+if (( CF_TRUST_LEGACY_MANIFESTS )); then build_args+=(--trust-legacy-manifests); fi
+"$SCRIPT_DIR/build.sh" "${build_args[@]}"
 "$SCRIPT_DIR/../doctor.sh"
 cf_log 'Update workflow completed. Review the diagnostics before rebooting.'

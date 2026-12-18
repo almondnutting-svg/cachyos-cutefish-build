@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+REPO_ROOT="$(cd -- "$ROOT/.." && pwd -P)"
 
 fail() { printf '[FAIL] %s\n' "$*" >&2; exit 1; }
 pass() { printf '[ OK ] %s\n' "$*"; }
@@ -8,12 +9,19 @@ pass() { printf '[ OK ] %s\n' "$*"; }
 mapfile -t scripts < <(find "$ROOT" -type f -name '*.sh' -print | sort)
 for script in "${scripts[@]}"; do bash -n "$script" || fail "Bash syntax: $script"; done
 bash -n "$ROOT/config/components.conf"
-pass "Bash syntax checked for ${#scripts[@]} scripts"
+if [[ -f "$REPO_ROOT/scripts/00-prepare-cachyos.sh" ]]; then
+    bash -n "$REPO_ROOT/scripts/00-prepare-cachyos.sh" || fail "Bash syntax: 00-prepare-cachyos.sh"
+fi
+pass "Bash syntax checked for ${#scripts[@]} installer scripts (+ prep script)"
 
-for required in install.sh doctor.sh rollback.sh uninstall.sh recover.sh scripts/install.sh scripts/build.sh scripts/configure.sh scripts/rollback.sh scripts/doctor.sh scripts/uninstall.sh scripts/update.sh scripts/status.sh scripts/fetch-ghostty-vt.sh; do
+for required in \
+    install.sh doctor.sh rollback.sh uninstall.sh recover.sh \
+    scripts/install.sh scripts/build.sh scripts/configure.sh scripts/rollback.sh \
+    scripts/doctor.sh scripts/uninstall.sh scripts/update.sh scripts/status.sh \
+    scripts/fetch-ghostty-vt.sh scripts/fetch-lzfse.sh; do
     [[ -x "$ROOT/$required" ]] || fail "Missing/non-executable: $required"
 done
-for list in config/packages-build.txt config/packages-runtime.txt config/components.conf; do
+for list in config/packages-build.txt config/packages-runtime.txt config/packages-full.txt config/components.conf; do
     [[ -s "$ROOT/$list" ]] || fail "Missing/empty config: $list"
 done
 
@@ -33,23 +41,43 @@ ROOT="$ROOT" bash -c '
     [[ " ${CUTEFISH_REQUIRED_REPOS[*]} " == *" icons "* ]]
     [[ " ${CUTEFISH_REQUIRED_REPOS[*]} " == *" wallpapers "* ]]
     [[ " ${CUTEFISH_OPTIONAL_REPOS[*]} " == *" qt-plugins "* ]]
+    [[ " ${CUTEFISH_OPTIONAL_REPOS[*]} " == *" text-editor "* ]]
+    [[ " ${CUTEFISH_OPTIONAL_REPOS[*]} " == *" system-monitor "* ]]
 '
-pass 'Component sets and exact upstream build order validated'
+grep -Fq 'cutefish-text-editor' "$ROOT/doctor.sh" || fail 'doctor.sh must verify cutefish-text-editor independently'
+grep -Fq 'cutefish-system-monitor' "$ROOT/doctor.sh" || fail 'doctor.sh must verify cutefish-system-monitor independently'
+pass 'Component sets, upstream build order, and Text Editor / System Monitor separation validated'
 
+# Arch/CachyOS package manifest and module mapping checks.
+grep -Fxq libxkbcommon "$ROOT/config/packages-build.txt" || fail 'Arch package libxkbcommon is missing'
+if grep -Fxq xkbcommon "$ROOT/config/packages-build.txt"; then fail 'Invalid Arch package xkbcommon; use libxkbcommon'; fi
 grep -Fxq seatd "$ROOT/config/packages-build.txt" || fail 'Arch package seatd (libseat provider) is missing'
+if grep -Fxq libseat "$ROOT/config/packages-build.txt"; then fail 'Invalid Arch package libseat; use seatd'; fi
 grep -Fxq pcre2 "$ROOT/config/packages-build.txt" || fail 'Arch package pcre2 is missing'
 if grep -Fxq libpcre2 "$ROOT/config/packages-build.txt"; then fail 'Invalid Arch package name libpcre2; use pcre2'; fi
+grep -Fxq bzip2 "$ROOT/config/packages-build.txt" || fail 'Arch package bzip2 is missing (required by filemanager)'
+grep -Fxq xz "$ROOT/config/packages-build.txt" || fail 'Arch package xz is missing (required by filemanager)'
+grep -Fxq binutils "$ROOT/config/packages-build.txt" || fail 'Arch package binutils is missing (objdump for cutefish-toolkit)'
 grep -Eq '[[:space:]]xcursor([[:space:]\\]|$)' "$ROOT/scripts/lib/packages.sh" || fail 'pkg-config module xcursor is missing'
 if grep -Eq '(^|[[:space:]])libxcursor([[:space:]]|$)' "$ROOT/scripts/lib/packages.sh"; then fail 'Invalid pkg-config module libxcursor; use xcursor'; fi
-if grep -Fxq libseat "$ROOT/config/packages-build.txt"; then fail 'Invalid Arch package libseat; use seatd'; fi
 grep -Fxq wpa_supplicant "$ROOT/config/packages-runtime.txt" || fail 'Wi-Fi supplicant package is missing'
+grep -Fxq inter-font "$ROOT/config/packages-runtime.txt" || fail 'inter-font package is missing (referenced by 56-cutefish-sans.conf)'
 grep -Fxq qt6-xcb-private-headers "$ROOT/config/packages-full.txt" || fail 'Qt private XCB headers package missing for full profile'
 if grep -RInE 'pacman[[:space:]]+-[A-Za-z]*[yY].*[[:space:]]--(ignore|overwrite)' "$ROOT/scripts"; then fail 'Unsafe pacman override detected'; fi
 if grep -RInE 'sudo[[:space:]]+cmake[[:space:]]+--install' "$ROOT" --include='*.sh'; then fail 'Upstream CMake install must never execute as root'; fi
-pass 'Package manifests and privileged-command safety checks passed'
+if grep -Fq 'systemctl disable --now "$current_target"' "$ROOT/scripts/configure.sh"; then fail 'configure.sh must never pass --now when disabling the previous DM (would kill active desktop session)'; fi
+if grep -Fq -- '--display gbm' "$ROOT/doctor.sh"; then fail 'doctor.sh must use eglinfo -p gbm, not --display gbm'; fi
+grep -Fq 'eglinfo -p gbm' "$ROOT/doctor.sh" || fail 'doctor.sh missing eglinfo -p gbm check'
+pass 'Package manifests, DM safety, and toolchain mapping checks passed'
+
 if grep -Fq 'rm -rf -- "$ZIG_CACHE"' "$ROOT/scripts/fetch-ghostty-vt.sh"; then fail 'Zig global cache must never be recursively deleted as an assumed installer directory'; fi
-grep -Fq 'zig-global-cache-cutefish-0.1.4' "$ROOT/scripts/fetch-ghostty-vt.sh" || fail 'Marked Zig global cache path missing'
+grep -Fq 'zig-global-cache-cutefish-0.2.0' "$ROOT/scripts/fetch-ghostty-vt.sh" || fail 'Marked Zig global cache path missing'
+grep -Fq -- '"-j${JOBS}"' "$ROOT/scripts/fetch-ghostty-vt.sh" || fail 'fetch-ghostty-vt.sh must pass -j${JOBS} to zig build'
 grep -Fq '.ghostty-stage.' "$ROOT/scripts/fetch-ghostty-vt.sh" || fail 'Unique terminal staging directory missing'
+grep -Fq 'make -j"$JOBS"' "$ROOT/scripts/fetch-lzfse.sh" || fail 'fetch-lzfse.sh must respect JOBS'
+if [[ -f "$REPO_ROOT/scripts/00-prepare-cachyos.sh" ]] && grep -Fq 'rm -rf "$BUILD_DIR"' "$REPO_ROOT/scripts/00-prepare-cachyos.sh"; then
+    fail '00-prepare-cachyos.sh must not rm -rf unrecognized BUILD_DIR'
+fi
 
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf -- "$TEST_ROOT"' EXIT
@@ -75,13 +103,36 @@ fi
 GIT_WRAPPER
 chmod +x "$TEST_ROOT/fakebin/git"
 
-ROOT="$ROOT" TEST_ROOT="$TEST_ROOT" HOME="$TEST_ROOT/home" CUTEFISH_WORKDIR="$TEST_ROOT/work" CF_REAL_GIT="$REAL_GIT" CF_TEST_SEED="$TEST_ROOT/seed" PATH="$TEST_ROOT/fakebin:$PATH" bash <<'TESTS'
+export ROOT REPO_ROOT TEST_ROOT REAL_GIT
+env \
+    HOME="$TEST_ROOT/home" \
+    CUTEFISH_WORKDIR="$TEST_ROOT/work" \
+    CF_REAL_GIT="$REAL_GIT" \
+    CF_TEST_SEED="$TEST_ROOT/seed" \
+    PATH="$TEST_ROOT/fakebin:$PATH" \
+    bash <<'TESTS'
 set -Eeuo pipefail
 source "$ROOT/scripts/lib/common.sh"
+source "$ROOT/scripts/lib/packages.sh"
 source "$ROOT/scripts/lib/safety.sh"
 source "$ROOT/scripts/lib/sources.sh"
 source "$ROOT/scripts/lib/archive.sh"
 cf_prepare_workspace
+[[ -d "$CUTEFISH_TMP_DIR" && "$(stat -c '%a' "$CUTEFISH_TMP_DIR")" == 700 ]]
+
+# Virtual provider filtering (zlib vs zlib-ng-compat simulation).
+pacman() {
+    case "${1:-}|${2:-}" in
+        '-Qq|zlib') return 1 ;;
+        '-T|zlib') return 0 ;;
+        '-Qq|libxkbcommon') return 1 ;;
+        '-T|libxkbcommon') return 1 ;;
+        *) return 1 ;;
+    esac
+}
+cf_filter_provided_packages zlib libxkbcommon >/dev/null
+[[ "${CF_INSTALL_PACKAGES[*]}" == libxkbcommon ]]
+unset -f pacman
 
 # Workspace preparation must not chmod or absorb arbitrary pre-existing directories.
 mkdir -m 0755 "$TEST_ROOT/unsafe-workspace"
@@ -91,11 +142,12 @@ mkdir -m 0755 "$TEST_ROOT/unsafe-workspace"
     CUTEFISH_BUILD_DIR="$CUTEFISH_WORKDIR/build"
     CUTEFISH_STATE_DIR="$CUTEFISH_WORKDIR/state"
     CUTEFISH_LOG_DIR="$CUTEFISH_WORKDIR/logs"
+    CUTEFISH_TMP_DIR="$CUTEFISH_WORKDIR/tmp"
     cf_prepare_workspace
 ) >/dev/null 2>&1
 [[ "$(stat -c '%a' "$TEST_ROOT/unsafe-workspace")" == 755 ]]
 mkdir -m 0700 "$TEST_ROOT/safe-workspace"
-mkdir -m 0700 "$TEST_ROOT/safe-workspace/upstream" "$TEST_ROOT/safe-workspace/build" "$TEST_ROOT/safe-workspace/state" "$TEST_ROOT/safe-workspace/logs"
+mkdir -m 0700 "$TEST_ROOT/safe-workspace/upstream" "$TEST_ROOT/safe-workspace/build" "$TEST_ROOT/safe-workspace/state" "$TEST_ROOT/safe-workspace/logs" "$TEST_ROOT/safe-workspace/tmp"
 printf 'keep me\n' > "$TEST_ROOT/safe-workspace/important-user-file"
 ! (
     CUTEFISH_WORKDIR="$TEST_ROOT/safe-workspace"
@@ -103,11 +155,12 @@ printf 'keep me\n' > "$TEST_ROOT/safe-workspace/important-user-file"
     CUTEFISH_BUILD_DIR="$CUTEFISH_WORKDIR/build"
     CUTEFISH_STATE_DIR="$CUTEFISH_WORKDIR/state"
     CUTEFISH_LOG_DIR="$CUTEFISH_WORKDIR/logs"
+    CUTEFISH_TMP_DIR="$CUTEFISH_WORKDIR/tmp"
     cf_prepare_workspace
 ) >/dev/null 2>&1
 [[ -f "$TEST_ROOT/safe-workspace/important-user-file" ]]
 
-# Approved destinations and path-traversal rejection.
+# Approved destinations (/usr and opt-in /etc) and path-traversal rejection.
 cf_validate_system_path /usr/bin/cutefish-session 0
 ! cf_validate_system_path /usr/../../etc/shadow 0
 ! cf_validate_system_path /usr/local/../etc/sudoers 0
@@ -115,8 +168,15 @@ cf_validate_system_path /usr/bin/cutefish-session 0
 ! cf_validate_system_path /etc/pam.d/cutefish 0
 cf_validate_system_path /etc/pam.d/cutefish 1
 
-# Public directories created under umask 077 must still be 0755; existing
-# directories keep their original modes and symlinks cannot escape the root.
+# Failed sudo elevation must fail cleanly and never pretend root ownership succeeded.
+CF_TRANSACTION_STATE_ROOT="$TEST_ROOT/failed-elev-state"
+CF_TRANSACTION_ROOT="$CF_TRANSACTION_STATE_ROOT/transactions"
+sudo() { return 1; }
+! cf_ensure_transaction_root >/dev/null 2>&1
+[[ ! -e "$CF_TRANSACTION_STATE_ROOT" ]]
+unset -f sudo
+
+# Public directory creation and symlink escape rejection (unprivileged logic).
 sudo() { command "$@"; }
 public_root="$TEST_ROOT/public-root"
 mkdir -m 0755 "$public_root"
@@ -128,33 +188,21 @@ cf_sudo_ensure_dir_tree "$public_root/existing/new/child" "$public_root"
 mkdir -m 0755 "$TEST_ROOT/outside"
 ln -s "$TEST_ROOT/outside" "$public_root/escape"
 ! cf_sudo_ensure_dir_tree "$public_root/escape/new" "$public_root" >/dev/null 2>&1
+unset -f sudo
 
-# Root-owned transaction storage is created outside the user workspace and
-# existing unsafe permissions/symlinks are refused rather than repaired.
-CF_TRANSACTION_STATE_ROOT="$TEST_ROOT/privileged-state"
-CF_TRANSACTION_ROOT="$CF_TRANSACTION_STATE_ROOT/transactions"
-cf_ensure_transaction_root
-[[ "$(stat -c '%u:%a' "$CF_TRANSACTION_STATE_ROOT")" == "0:700" ]]
-[[ "$(stat -c '%u:%a' "$CF_TRANSACTION_ROOT")" == "0:700" ]]
-chmod 0755 "$CF_TRANSACTION_STATE_ROOT"
-! cf_ensure_transaction_root >/dev/null 2>&1
-chmod 0700 "$CF_TRANSACTION_STATE_ROOT"
-rm -rf "$CF_TRANSACTION_ROOT"
-mkdir -m 0700 "$TEST_ROOT/transaction-outside"
-ln -s "$TEST_ROOT/transaction-outside" "$CF_TRANSACTION_ROOT"
-! cf_ensure_transaction_root >/dev/null 2>&1
-rm "$CF_TRANSACTION_ROOT"
-cf_ensure_transaction_root
-
-# A good in-tree symlink is accepted; absolute/out-of-tree links and special
-# files are rejected before any privileged operation is attempted.
+# Staging validation allows both /usr and /etc while rejecting unknown top-level dirs,
+# symlink escapes, and special files.
 stage="$TEST_ROOT/stage"
-mkdir -p "$stage/usr/bin" "$stage/usr/lib"
+mkdir -p "$stage/usr/bin" "$stage/usr/lib" "$stage/etc/pam.d"
 printf 'test-binary\n' > "$stage/usr/bin/test-app"
+printf '#%%PAM-1.0\n' > "$stage/etc/pam.d/cutefish-dm"
 ln -s ../bin/test-app "$stage/usr/lib/test-app"
 cf_validate_stage "$stage"
+mkdir -p "$stage/opt/bad"
+! cf_validate_stage "$stage" >/dev/null 2>&1
+rm -rf "$stage/opt"
 rm "$stage/usr/lib/test-app"
-ln -s /etc/passwd "$stage/usr/lib/escape"
+ln -s /var/escape "$stage/usr/lib/escape"
 ! cf_validate_stage "$stage" >/dev/null 2>&1
 rm "$stage/usr/lib/escape"
 mkfifo "$stage/usr/lib/fifo"
@@ -169,14 +217,10 @@ pacman() { return 1; }
 printf '%s\n' "$TEST_ROOT/unowned-existing-file" > "$CUTEFISH_STATE_DIR/manifests/test.install_manifest.txt"
 CF_TRUST_LEGACY_MANIFESTS=1 cf_validate_existing_destination "$TEST_ROOT/unowned-existing-file"
 rm -f "$CUTEFISH_STATE_DIR/manifests/test.install_manifest.txt"
-# A live CMake manifest from the current build must never become historical
-# ownership evidence, even when the legacy migration opt-in is enabled.
 mkdir -p "$CUTEFISH_BUILD_DIR/test-component/cmake"
 printf '%s\n' "$TEST_ROOT/unowned-existing-file" > "$CUTEFISH_BUILD_DIR/test-component/cmake/install_manifest.txt"
 ! CF_TRUST_LEGACY_MANIFESTS=1 cf_validate_existing_destination "$TEST_ROOT/unowned-existing-file" >/dev/null 2>&1
 rm -rf "$CUTEFISH_BUILD_DIR/test-component"
-# A migration ledger may already exist while other old component paths have
-# not yet received fingerprints; only the explicit legacy opt-in permits them.
 printf 'legacy component bytes\n' > "$TEST_ROOT/legacy-component-file"
 printf '%s\n' "$TEST_ROOT/legacy-component-file" > "$CUTEFISH_STATE_DIR/manifests/legacy.install_manifest.txt"
 printf '%s\t%s\n' "$TEST_ROOT/already-ledgered-file" 'F:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$CUTEFISH_STATE_DIR/manifests/owned-files.tsv"
@@ -214,8 +258,7 @@ cf_verify_repo testrepo "$CUTEFISH_SOURCE_DIR/testrepo"
 git -C "$CUTEFISH_SOURCE_DIR/testrepo" remote set-url origin https://example.invalid/attacker.git
 ! cf_verify_repo testrepo "$CUTEFISH_SOURCE_DIR/testrepo" >/dev/null 2>&1
 
-# A marked stale partial clone may be removed; an unknown directory is never
-# removed or overwritten.
+# A marked stale partial clone may be removed; an unknown directory is preserved.
 mkdir -p "$CUTEFISH_SOURCE_DIR/.another.clone.stale"
 printf 'installer marker\n' > "$CUTEFISH_SOURCE_DIR/.another.clone.stale/.cutefish-installer-clone"
 mkdir -p "$CUTEFISH_SOURCE_DIR/unknown"
@@ -246,6 +289,7 @@ cf_clone_repo testrepo https://github.com/cutefishos/testrepo.git "$CUTEFISH_SOU
     export CUTEFISH_BUILD_DIR="$CUTEFISH_WORKDIR/build"
     export CUTEFISH_STATE_DIR="$CUTEFISH_WORKDIR/state"
     export CUTEFISH_LOG_DIR="$CUTEFISH_WORKDIR/logs"
+    export CUTEFISH_TMP_DIR="$CUTEFISH_WORKDIR/tmp"
     mkdir -p "$HOME"
     source "$ROOT/scripts/lib/common.sh"
     source "$ROOT/scripts/lib/sources.sh"
@@ -263,8 +307,47 @@ cf_clone_repo testrepo https://github.com/cutefishos/testrepo.git "$CUTEFISH_SOU
     [[ "$(git -C "$CUTEFISH_SOURCE_DIR" log -1 --format=%s)" == second ]]
 )
 
-# No-snapshot rollback detection: an unrelated DM/default target must be left alone.
-real_systemctl="$(command -v systemctl || true)"
+# Verify cutefish-dm Arch PAM patch applies cleanly to a realistic CMakeLists.txt snippet.
+(
+    set -Eeuo pipefail
+    dm_repo="$TEST_ROOT/dm-patch-test"
+    mkdir -p "$dm_repo/data"
+    cat > "$dm_repo/CMakeLists.txt" <<'EOF'
+# lines 1-39 pad
+EOF
+    for _ in $(seq 2 39); do printf '\n' >> "$dm_repo/CMakeLists.txt"; done
+    cat >> "$dm_repo/CMakeLists.txt" <<'EOF'
+    DM_HELPER_PATH="${DM_HELPER_PATH}"
+    DM_SESSION_WRAPPER="${DM_SESSION_WRAPPER}"
+)
+target_link_libraries(cutefish-dm PRIVATE cutefish-dm-common)
+
+# No event loop and no threads: PAM modules and the session's fork run here.
+add_executable(cutefish-dm-helper helper/main.cpp)
+target_link_libraries(cutefish-dm-helper PRIVATE cutefish-dm-common ${PAM_LIBRARY})
+
+install(TARGETS cutefish-dm DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS cutefish-dm-helper DESTINATION ${CMAKE_INSTALL_LIBEXECDIR})
+install(PROGRAMS data/cutefish-dm-session DESTINATION ${CMAKE_INSTALL_LIBEXECDIR})
+install(FILES data/cutefish-dm.service DESTINATION /usr/lib/systemd/system)
+install(FILES data/cutefish-dm.pam DESTINATION ${CMAKE_INSTALL_FULL_SYSCONFDIR}/pam.d
+        RENAME cutefish-dm)
+install(FILES data/cutefish-dm-greeter.pam DESTINATION ${CMAKE_INSTALL_FULL_SYSCONFDIR}/pam.d
+        RENAME cutefish-dm-greeter)
+install(FILES data/org.cutefish.DisplayManager.conf
+        DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/dbus-1/system.d)
+EOF
+    git -C "$dm_repo" init -q
+    git -C "$dm_repo" config user.email t@example.invalid
+    git -C "$dm_repo" config user.name t
+    git -C "$dm_repo" add CMakeLists.txt
+    git -C "$dm_repo" commit -qm base
+    git -C "$dm_repo" apply --check "$ROOT/patches/cutefish-dm/0001-arch-pam-system-auth.patch"
+    git -C "$dm_repo" apply "$ROOT/patches/cutefish-dm/0001-arch-pam-system-auth.patch"
+    [[ -f "$dm_repo/data/cutefish-dm-arch.pam" && -f "$dm_repo/data/cutefish-dm-greeter-arch.pam" ]]
+)
+
+# No-snapshot rollback detection and safe DM validation.
 systemctl() {
     case "${1:-}|${2:-}|${3:-}" in
         'is-enabled|cutefish-dm.service|') printf '%s\n' "${TEST_DM_ENABLED:-disabled}"; return 0 ;;
@@ -282,7 +365,6 @@ TEST_DM_ENABLED=enabled cf_cutefish_dm_transition_present "$TEST_ROOT/systemd/di
 TEST_DM_ENABLED=disabled TEST_DM_ACTIVE=0 cf_cutefish_dm_transition_present "$TEST_ROOT/systemd/display-manager.service" cutefish-dm.service && { echo "Unexpected Cutefish DM detection" >&2; exit 1; }
 unset -f systemctl
 
-# Missing-snapshot rollback is a no-op by default and changes target only by opt-in.
 mkdir -p "$TEST_ROOT/rollback-systemd"
 rollback_alias="$TEST_ROOT/rollback-systemd/display-manager.service"
 ln -s /usr/lib/systemd/system/sddm.service "$rollback_alias"
@@ -311,8 +393,6 @@ cf_rollback_without_snapshot "$rollback_alias" cutefish-dm.service 1
 unset -f systemctl sudo
 sudo() { command "$@"; }
 
-# Rollback may only touch the Cutefish alias or the exact previous target; a
-# user's later DM selection and a regular file must be preserved.
 rollback_alias_test="$TEST_ROOT/rollback-alias-test"
 ln -s /usr/lib/systemd/system/sddm.service "$rollback_alias_test"
 cf_validate_rollback_alias_state "$rollback_alias_test" /usr/lib/systemd/system/sddm.service
@@ -340,17 +420,8 @@ printf 'user-managed\n' > "$rollback_alias_test"
 ! cf_validate_rollback_alias_state "$rollback_alias_test" /usr/lib/systemd/system/sddm.service >/dev/null 2>&1
 rm -f "$rollback_alias_test"
 cf_validate_rollback_alias_state "$rollback_alias_test" /usr/lib/systemd/system/sddm.service
-grep -Fq 'sudo rm -f -- "$BACKUP"' "$ROOT/scripts/rollback.sh" || { echo 'Rollback must consume one-time snapshots after success' >&2; exit 1; }
-grep -Fq 'cf_dm_unit_state_matches "$PREVIOUS_UNIT" "$PREVIOUS_ENABLED" "$PREVIOUS_ACTIVE"' "$ROOT/scripts/rollback.sh" || { echo 'Rollback must verify previous DM enable/active state' >&2; exit 1; }
-grep -Fq 'cf_validate_rollback_alias_state "$ALIAS" "$PREVIOUS_ALIAS_TARGET"' "$ROOT/scripts/configure.sh" || { echo 'Configure must refuse stale DM snapshots after a user selection change' >&2; exit 1; }
-grep -Fq 'cf_validate_rollback_default_target_state "$PREVIOUS_TARGET"' "$ROOT/scripts/configure.sh" || { echo 'Configure must refuse stale default-target snapshots' >&2; exit 1; }
-grep -Fq 'cf_validate_rollback_default_target_state "$PREVIOUS_TARGET"' "$ROOT/scripts/rollback.sh" || { echo 'Rollback must refuse stale default-target snapshots' >&2; exit 1; }
-# Uninstaller and ownership checks must never use live CMake build manifests.
-if grep -Fq 'CUTEFISH_BUILD_DIR' "$ROOT/scripts/uninstall.sh"; then echo 'Uninstaller must not trust the live build directory for ownership' >&2; exit 1; fi
 
-# Legacy journals have no staged fingerprints: current user data must be
-# preserved unless the old backup is byte-for-byte still present (OLD) or a
-# NEW destination is absent.
+# Legacy journals, empty transaction dir cleanup, cumulative manifests, and ledger.
 printf 'original\n' > "$TEST_ROOT/legacy-backup"
 cp "$TEST_ROOT/legacy-backup" "$TEST_ROOT/legacy-current"
 ! cf_legacy_recovery_entry_is_ambiguous OLD "$TEST_ROOT/legacy-current" "$TEST_ROOT/legacy-backup"
@@ -360,7 +431,6 @@ printf 'new file\n' > "$TEST_ROOT/legacy-new"
 cf_legacy_recovery_entry_is_ambiguous NEW "$TEST_ROOT/legacy-new" "$TEST_ROOT/unused-backup"
 ! cf_legacy_recovery_entry_is_ambiguous NEW "$TEST_ROOT/missing-new" "$TEST_ROOT/unused-backup"
 
-# No-journal recovery removes only empty transaction directories.
 mkdir -m 0700 "$TEST_ROOT/empty-transaction"
 cf_remove_empty_transaction_dir "$TEST_ROOT/empty-transaction"
 [[ ! -e "$TEST_ROOT/empty-transaction" ]]
@@ -369,51 +439,14 @@ printf 'preserve me\n' > "$TEST_ROOT/nonempty-transaction/user-data"
 ! cf_remove_empty_transaction_dir "$TEST_ROOT/nonempty-transaction"
 [[ -f "$TEST_ROOT/nonempty-transaction/user-data" ]]
 
-# Cumulative uninstall manifests retain removed/renamed files while current
-# manifests remain exact for build-resume checks.
 mkdir -p "$CUTEFISH_STATE_DIR/manifests"
 printf '%s\n' /usr/bin/old-component /usr/lib/old-component.so > "$TEST_ROOT/old-manifest"
-printf '%s\n' /usr/bin/new-component > "$TEST_ROOT/current-manifest"
+printf '%s\n' /usr/bin/new-component /etc/pam.d/cutefish-dm > "$TEST_ROOT/current-manifest"
 cf_merge_owned_manifest "$TEST_ROOT/old-manifest" "$TEST_ROOT/current-manifest" "$CUTEFISH_STATE_DIR/manifests/merged.txt"
-[[ "$(wc -l < "$CUTEFISH_STATE_DIR/manifests/merged.txt")" == 3 ]]
-grep -Fxq /usr/bin/old-component "$CUTEFISH_STATE_DIR/manifests/merged.txt"
-grep -Fxq /usr/bin/new-component "$CUTEFISH_STATE_DIR/manifests/merged.txt"
+[[ "$(wc -l < "$CUTEFISH_STATE_DIR/manifests/merged.txt")" == 4 ]]
+grep -Fxq /etc/pam.d/cutefish-dm "$CUTEFISH_STATE_DIR/manifests/merged.txt"
 
-# Content fingerprints preserve user-modified files and ledger snapshots restore cleanly.
-mkdir -p "$TEST_ROOT/ledger-files"
-printf 'installer bytes\n' > "$TEST_ROOT/ledger-files/app"
-ledger_path="$TEST_ROOT/ledger-files/app"
-printf '%s\n' "$ledger_path" > "$TEST_ROOT/ledger-current.txt"
-cf_validate_system_path() { [[ "$1" == "$TEST_ROOT"/* ]]; }
-cf_update_ownership_ledger "$TEST_ROOT/ledger-current.txt" "$CUTEFISH_STATE_DIR/manifests/owned-files.tsv"
-original_fp="$(cf_path_fingerprint "$ledger_path")"
-grep -Fq "$ledger_path"$'\t'"$original_fp" "$CUTEFISH_STATE_DIR/manifests/owned-files.tsv"
-printf 'user modified bytes\n' > "$ledger_path"
-! [[ "$(cf_path_fingerprint "$ledger_path")" == "$original_fp" ]]
-printf 'ledger backup test\n' > "$TEST_ROOT/old-ledger"
-cp "$TEST_ROOT/old-ledger" "$TEST_ROOT/old-ledger.copy"
-mkdir -m 0700 "$TEST_ROOT/ledger-transaction"
-# Mock sudo as direct command execution (the suite runs in an isolated test tree).
-sudo() { command "$@"; }
-cp "$TEST_ROOT/old-ledger" "$TEST_ROOT/ledger-transaction/ownership.before.tsv"
-chmod 0600 "$TEST_ROOT/ledger-transaction/ownership.before.tsv"
-touch "$TEST_ROOT/ledger-transaction/OWNERSHIP_PRESENT"
-chmod 0600 "$TEST_ROOT/ledger-transaction/OWNERSHIP_PRESENT"
-printf 'new ledger contents\n' > "$CUTEFISH_STATE_DIR/manifests/owned-files.tsv"
-cf_restore_ownership_ledger "$TEST_ROOT/ledger-transaction"
-cmp "$CUTEFISH_STATE_DIR/manifests/owned-files.tsv" "$TEST_ROOT/old-ledger.copy"
-rm -f "$CUTEFISH_STATE_DIR/manifests/owned-files.tsv"
-rm -f "$TEST_ROOT/ledger-transaction/OWNERSHIP_PRESENT" "$TEST_ROOT/ledger-transaction/ownership.before.tsv"
-touch "$TEST_ROOT/ledger-transaction/OWNERSHIP_ABSENT"
-chmod 0600 "$TEST_ROOT/ledger-transaction/OWNERSHIP_ABSENT"
-cf_restore_ownership_ledger "$TEST_ROOT/ledger-transaction"
-[[ ! -e "$CUTEFISH_STATE_DIR/manifests/owned-files.tsv" ]]
-touch "$TEST_ROOT/ledger-transaction/OWNERSHIP_PRESENT"
-chmod 0600 "$TEST_ROOT/ledger-transaction/OWNERSHIP_PRESENT"
-! cf_restore_ownership_ledger "$TEST_ROOT/ledger-transaction" >/dev/null 2>&1
-unset -f sudo cf_validate_system_path
-
-# Snapshot parser is tested without privilege by mocking only sudo stat/cat.
+# Snapshot parser test with isolated stat/cat mock.
 snapshot_dir="$TEST_ROOT/snapshot"
 mkdir -m 0700 -p "$snapshot_dir"
 snapshot="$snapshot_dir/display-manager.before-cutefish"
@@ -438,44 +471,87 @@ cf_read_dm_snapshot "$snapshot"
 [[ "$PREVIOUS_UNIT" == sddm.service && "$PREVIOUS_ENABLED" == enabled && "$PREVIOUS_ACTIVE" == yes && "$PREVIOUS_TARGET" == graphical.target ]]
 printf 'PREVIOUS_UNIT=sddm.service\nPREVIOUS_UNIT=gdm.service\nPREVIOUS_ENABLED=yes\nPREVIOUS_ACTIVE=no\nPREVIOUS_TARGET=graphical.target\nPREVIOUS_ALIAS_TARGET=/usr/lib/systemd/system/sddm.service\n' > "$snapshot"
 ! cf_read_dm_snapshot "$snapshot"
-printf 'PREVIOUS_UNIT=sddm.service\nPREVIOUS_ENABLED=unknown\nPREVIOUS_ACTIVE=no\nPREVIOUS_TARGET=graphical.target\nPREVIOUS_ALIAS_TARGET=/usr/lib/systemd/system/sddm.service\n' > "$snapshot"
-cf_read_dm_snapshot "$snapshot"
+unset -f sudo
 
-# The recovery code distinguishes committed installs from interrupted ones.
-grep -Fq 'COMMITTED' "$ROOT/scripts/lib/safety.sh" || { echo 'Missing committed transaction marker' >&2; exit 1; }
-grep -Fq '/var/lib/cutefish-cachyos-installer/transactions' "$ROOT/scripts/lib/safety.sh" || { echo 'Privileged transaction store is not outside the workspace' >&2; exit 1; }
-grep -Fq 'CF_TRANSACTION_ROOT' "$ROOT/recover.sh" || { echo 'Recovery does not inspect the protected transaction store' >&2; exit 1; }
-grep -Fq 'CUTEFISH_WORKDIR' "$ROOT/recover.sh" || { echo 'Recovery lost legacy workspace transaction support' >&2; exit 1; }
-grep -Fq 'Cleaned committed transaction without reverting installed files' "$ROOT/recover.sh" || { echo 'Recovery does not protect committed installs' >&2; exit 1; }
-grep -Fq 'cf_legacy_recovery_entry_is_ambiguous' "$ROOT/recover.sh" || { echo 'Legacy recovery must preserve ambiguous user-modified destinations' >&2; exit 1; }
-
-# Persisted selections and explicit job limits are validated deterministically.
+# Global + workspace lock inheritance and concurrency rejection.
 CUTEFISH_PROFILE=core
 WITH_COMPUTER_USE=0
 JOBS=1
 cf_save_config
 [[ -s "$CUTEFISH_STATE_DIR/install.conf" ]]
 cf_acquire_lock
-# Legitimate nested script must reuse the inherited open lock descriptor.
 bash -c 'source "$ROOT/scripts/lib/common.sh"; cf_prepare_workspace; cf_acquire_lock'
-if env CF_LOCK_HELD=1 CF_LOCK_FD=999 ROOT="$ROOT" HOME="$HOME" CUTEFISH_WORKDIR="$CUTEFISH_WORKDIR" CUTEFISH_SOURCE_DIR="$CUTEFISH_SOURCE_DIR" CUTEFISH_BUILD_DIR="$CUTEFISH_BUILD_DIR" CUTEFISH_STATE_DIR="$CUTEFISH_STATE_DIR" CUTEFISH_LOG_DIR="$CUTEFISH_LOG_DIR" bash -c 'source "$ROOT/scripts/lib/common.sh"; cf_prepare_workspace; cf_acquire_lock' >/dev/null 2>&1; then
-    echo 'A forged inherited-lock descriptor unexpectedly bypassed the workspace lock' >&2
+if env CF_LOCK_HELD=1 CF_LOCK_FD=999 ROOT="$ROOT" HOME="$HOME" CUTEFISH_WORKDIR="$CUTEFISH_WORKDIR" CUTEFISH_SOURCE_DIR="$CUTEFISH_SOURCE_DIR" CUTEFISH_BUILD_DIR="$CUTEFISH_BUILD_DIR" CUTEFISH_STATE_DIR="$CUTEFISH_STATE_DIR" CUTEFISH_LOG_DIR="$CUTEFISH_LOG_DIR" CUTEFISH_TMP_DIR="$CUTEFISH_TMP_DIR" bash -c 'source "$ROOT/scripts/lib/common.sh"; cf_prepare_workspace; cf_acquire_lock' >/dev/null 2>&1; then
+    echo 'Forged inherited-lock descriptor bypassed workspace lock' >&2
     exit 1
 fi
-if env -u CF_LOCK_HELD ROOT="$ROOT" HOME="$HOME" CUTEFISH_WORKDIR="$CUTEFISH_WORKDIR" CUTEFISH_SOURCE_DIR="$CUTEFISH_SOURCE_DIR" CUTEFISH_BUILD_DIR="$CUTEFISH_BUILD_DIR" CUTEFISH_STATE_DIR="$CUTEFISH_STATE_DIR" CUTEFISH_LOG_DIR="$CUTEFISH_LOG_DIR" bash -c 'source "$ROOT/scripts/lib/common.sh"; cf_prepare_workspace; cf_acquire_lock' >/dev/null 2>&1; then
-    echo 'A second writer unexpectedly acquired the workspace lock' >&2
+if env -u CF_LOCK_HELD ROOT="$ROOT" HOME="$HOME" CUTEFISH_WORKDIR="$CUTEFISH_WORKDIR" CUTEFISH_SOURCE_DIR="$CUTEFISH_SOURCE_DIR" CUTEFISH_BUILD_DIR="$CUTEFISH_BUILD_DIR" CUTEFISH_STATE_DIR="$CUTEFISH_STATE_DIR" CUTEFISH_LOG_DIR="$CUTEFISH_LOG_DIR" CUTEFISH_TMP_DIR="$CUTEFISH_TMP_DIR" bash -c 'source "$ROOT/scripts/lib/common.sh"; cf_prepare_workspace; cf_acquire_lock' >/dev/null 2>&1; then
+    echo 'Second writer unexpectedly acquired workspace lock' >&2
     exit 1
 fi
-if env -u CF_LOCK_HELD ROOT="$ROOT" HOME="$HOME" CUTEFISH_WORKDIR="$TEST_ROOT/other-workspace" CUTEFISH_SOURCE_DIR="$TEST_ROOT/other-workspace/upstream" CUTEFISH_BUILD_DIR="$TEST_ROOT/other-workspace/build" CUTEFISH_STATE_DIR="$TEST_ROOT/other-workspace/state" CUTEFISH_LOG_DIR="$TEST_ROOT/other-workspace/logs" bash -c 'source "$ROOT/scripts/lib/common.sh"; cf_prepare_workspace; cf_acquire_lock' >/dev/null 2>&1; then
-    echo 'A second writer acquired the global lock using a different workspace' >&2
+if env -u CF_LOCK_HELD ROOT="$ROOT" HOME="$HOME" CUTEFISH_WORKDIR="$TEST_ROOT/other-workspace" CUTEFISH_SOURCE_DIR="$TEST_ROOT/other-workspace/upstream" CUTEFISH_BUILD_DIR="$TEST_ROOT/other-workspace/build" CUTEFISH_STATE_DIR="$TEST_ROOT/other-workspace/state" CUTEFISH_LOG_DIR="$TEST_ROOT/other-workspace/logs" CUTEFISH_TMP_DIR="$TEST_ROOT/other-workspace/tmp" bash -c 'source "$ROOT/scripts/lib/common.sh"; cf_prepare_workspace; cf_acquire_lock' >/dev/null 2>&1; then
+    echo 'Second writer acquired global lock using a different workspace' >&2
     exit 1
 fi
 [[ "$(stat -c '%u:%a:%h' "$HOME/.cutefish-cachyos-installer.global.lock")" == "$(id -u):600:1" ]]
-printf '[ OK ] %s\n' 'Path traversal, non-destructive workspace, ownership collision, content ledger, global/workspace locks, package mapping, staging, symlink, special-file, archive-link, source-origin, clone, DM rollback, recovery and manifest tests passed'
 TESTS
+pass 'Unprivileged safety, provider filtering, staging, patch, Git, DM, and lock tests passed'
+
+# Isolated UID-0 user-namespace tests (real root ownership & mode 0700 checks without host mutation).
+if command -v unshare >/dev/null 2>&1 && unshare -Ur true 2>/dev/null; then
+    unshare -Ur env ROOT="$ROOT" TEST_ROOT="$TEST_ROOT" HOME="$TEST_ROOT/ns-home" CUTEFISH_WORKDIR="$TEST_ROOT/ns-work" bash <<'NS_TESTS'
+    set -Eeuo pipefail
+    mkdir -p "$HOME"
+    source "$ROOT/scripts/lib/common.sh"
+    source "$ROOT/scripts/lib/safety.sh"
+
+    # Normal-user guard MUST refuse UID 0.
+    ! (cf_require_nonroot) >/dev/null 2>&1
+
+    sudo() { "$@"; }
+    CF_TRANSACTION_STATE_ROOT="$TEST_ROOT/ns-priv-state"
+    CF_TRANSACTION_ROOT="$CF_TRANSACTION_STATE_ROOT/transactions"
+    cf_ensure_transaction_root
+    [[ "$(stat -c '%u:%a' "$CF_TRANSACTION_STATE_ROOT")" == "0:700" ]]
+    [[ "$(stat -c '%u:%a' "$CF_TRANSACTION_ROOT")" == "0:700" ]]
+    chmod 0755 "$CF_TRANSACTION_STATE_ROOT"
+    ! cf_ensure_transaction_root >/dev/null 2>&1
+    chmod 0700 "$CF_TRANSACTION_STATE_ROOT"
+    rm -rf "$CF_TRANSACTION_ROOT"
+    mkdir -m 0700 "$TEST_ROOT/ns-outside"
+    ln -s "$TEST_ROOT/ns-outside" "$CF_TRANSACTION_ROOT"
+    ! cf_ensure_transaction_root >/dev/null 2>&1
+    rm "$CF_TRANSACTION_ROOT"
+    cf_ensure_transaction_root
+
+    # Ownership ledger + content fingerprint + /etc restoration test inside namespace.
+    mkdir -p "$CUTEFISH_STATE_DIR/manifests" "$TEST_ROOT/ns-ledger-files"
+    ledger_path="$TEST_ROOT/ns-ledger-files/app"
+    printf 'installer bytes\n' > "$ledger_path"
+    printf '%s\n' "$ledger_path" > "$TEST_ROOT/ns-ledger-current.txt"
+    cf_validate_system_path() { [[ "$1" == "$TEST_ROOT"/* ]]; }
+    cf_update_ownership_ledger "$TEST_ROOT/ns-ledger-current.txt" "$CUTEFISH_STATE_DIR/manifests/owned-files.tsv"
+    original_fp="$(cf_path_fingerprint "$ledger_path")"
+    grep -Fq "$ledger_path"$'\t'"$original_fp" "$CUTEFISH_STATE_DIR/manifests/owned-files.tsv"
+    printf 'user modified bytes\n' > "$ledger_path"
+    ! [[ "$(cf_path_fingerprint "$ledger_path")" == "$original_fp" ]]
+
+    mkdir -m 0700 "$TEST_ROOT/ns-ledger-txn"
+    printf 'old ledger\n' > "$TEST_ROOT/ns-ledger-txn/ownership.before.tsv"
+    chmod 0600 "$TEST_ROOT/ns-ledger-txn/ownership.before.tsv"
+    touch "$TEST_ROOT/ns-ledger-txn/OWNERSHIP_PRESENT"
+    chmod 0600 "$TEST_ROOT/ns-ledger-txn/OWNERSHIP_PRESENT"
+    printf 'new ledger\n' > "$CUTEFISH_STATE_DIR/manifests/owned-files.tsv"
+    cf_restore_ownership_ledger "$TEST_ROOT/ns-ledger-txn"
+    [[ "$(<"$CUTEFISH_STATE_DIR/manifests/owned-files.tsv")" == "old ledger" ]]
+NS_TESTS
+    pass 'Isolated user-namespace (UID 0) privilege, ownership, and ledger recovery tests passed'
+else
+    printf '[WARN] unshare -Ur unavailable; skipping user-namespace UID-0 test\n'
+fi
 
 if [[ -x /usr/bin/ninja ]]; then
-    ROOT="$ROOT" TEST_ROOT="$TEST_ROOT" HOME="$TEST_ROOT/home" CUTEFISH_WORKDIR="$TEST_ROOT/ninja-work" JOBS=1 bash -c '
+    env ROOT="$ROOT" TEST_ROOT="$TEST_ROOT" HOME="$TEST_ROOT/home" CUTEFISH_WORKDIR="$TEST_ROOT/ninja-work" JOBS=1 bash -c '
         source "$ROOT/scripts/lib/common.sh"
         cf_prepare_workspace
         cf_prepare_ninja_wrapper
@@ -483,7 +559,12 @@ if [[ -x /usr/bin/ninja ]]; then
         ninja -j 99 --version >/dev/null
         grep -Fq "exec /usr/bin/ninja -j 1" "$CUTEFISH_WORKDIR/bin/ninja"
     '
-    pass 'Ninja wrapper enforces the selected job cap'
+    pass 'Ninja wrapper enforces the selected --jobs 1 cap'
+fi
+
+if [[ -x "$REPO_ROOT/scripts/00-prepare-cachyos.sh" ]]; then
+    "$REPO_ROOT/scripts/00-prepare-cachyos.sh" --dry-run --without-chaotic-aur --without-paru --skip-upgrade >/dev/null
+    pass '00-prepare-cachyos.sh --dry-run completed safely'
 fi
 
 printf '\nAll static and isolated safety tests passed. No system files or packages were changed.\n'

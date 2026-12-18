@@ -22,7 +22,8 @@ Put reviewed patches at `patches/<upstream-repository>/<name>.patch`. Patches ar
 
 ```bash
 ./tests/test-static.sh
-shellcheck -x -S warning install.sh doctor.sh rollback.sh uninstall.sh recover.sh scripts/*.sh scripts/lib/*.sh tests/*.sh
+./tests/test-integration.sh
+shellcheck -x -S warning ../scripts/00-prepare-cachyos.sh install.sh doctor.sh rollback.sh uninstall.sh recover.sh scripts/*.sh scripts/lib/*.sh tests/*.sh
 ```
 
 Changes to staging, uninstallation, display-manager or recovery logic need targeted mocked tests and a manual CachyOS test in a disposable VM or system with a DRM/KMS-capable virtual GPU. Test successful login and rollback from a TTY. A syntax test is not proof of PAM/GPU/desktop functionality.

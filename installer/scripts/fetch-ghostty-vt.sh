@@ -9,6 +9,7 @@ source "$SCRIPT_DIR/lib/safety.sh"
 source "$SCRIPT_DIR/lib/archive.sh"
 
 cf_require_nonroot
+cf_validate_config
 cf_prepare_workspace
 cf_acquire_lock
 cf_init_log fetch-ghostty-vt
@@ -57,12 +58,16 @@ cf_cleanup_temporary_build_dirs() {
 }
 trap cf_cleanup_temporary_build_dirs EXIT
 
-if [[ "$(<"$CUTEFISH_WORKDIR/ghostty-vt-installed.version" 2>/dev/null || true)" == "$VERSION" ]] && \
+version_file="$CUTEFISH_WORKDIR/ghostty-vt-installed.version"
+installed_ver=''
+[[ -f "$version_file" ]] && installed_ver="$(<"$version_file")"
+if [[ "$installed_ver" == "$VERSION" ]] && \
    [[ -s /usr/lib/cutefish-ghostty-vt/libghostty-vt.a ]] && \
    [[ -f /usr/share/pkgconfig/cutefish-ghostty-vt.pc ]] && \
    [[ -d /usr/include/cutefish-ghostty-vt ]] && \
    cf_manifest_all_present "$CURRENT_MANIFEST"; then
-    if pkg-config --define-variable=prefix=/usr --modversion cutefish-ghostty-vt 2>/dev/null | grep -Fxq "$VERSION"; then
+    pc_ver="$(pkg-config --define-variable=prefix=/usr --modversion cutefish-ghostty-vt 2>/dev/null || true)"
+    if [[ "$pc_ver" == "$VERSION" ]]; then
         cf_log "Verified libghostty-vt $VERSION already installed; skipping bootstrap."
         exit 0
     fi
@@ -134,9 +139,9 @@ fi
     cf_die 'Signed archives did not extract the expected source/dependency directories.'
 }
 
-cf_log "Building libghostty-vt $VERSION with Zig $ZIG_VERSION."
+cf_log "Building libghostty-vt $VERSION with Zig $ZIG_VERSION (${JOBS} job(s))."
 STAGE="$(mktemp -d "$BOOTSTRAP/.ghostty-stage.XXXXXX")"
-ZIG_CACHE="$BOOTSTRAP/zig-global-cache-cutefish-0.1.4"
+ZIG_CACHE="$BOOTSTRAP/zig-global-cache-cutefish-0.2.0"
 ZIG_CACHE_MARKER="$ZIG_CACHE/.cutefish-zig-global-cache"
 if [[ -e "$ZIG_CACHE" || -L "$ZIG_CACHE" ]]; then
     [[ -d "$ZIG_CACHE" && ! -L "$ZIG_CACHE" ]] || cf_die "Zig global cache path must be a real directory: $ZIG_CACHE"
@@ -150,6 +155,7 @@ fi
 (
     cd "$SOURCE_DIR"
     ZIG_GLOBAL_CACHE_DIR="$ZIG_CACHE" DESTDIR="$STAGE" "$ZIG" build \
+        "-j${JOBS}" \
         --prefix /usr \
         --prefix-lib-dir lib/cutefish-ghostty-vt \
         --prefix-include-dir include/cutefish-ghostty-vt \
@@ -188,7 +194,8 @@ cf_merge_owned_manifest "$LEGACY_MANIFEST" "$MANIFEST" "$MANIFEST" || cf_die 'Co
 cf_merge_owned_manifest "$MANIFEST" "$CURRENT_MANIFEST" "$MANIFEST" || cf_die 'Could not update the cumulative libghostty-vt uninstall manifest.'
 
 export PKG_CONFIG_PATH="/usr/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-pkg-config --modversion cutefish-ghostty-vt | grep -Fxq "$VERSION" || cf_die 'Installed pkg-config metadata failed verification.'
+pc_ver="$(pkg-config --modversion cutefish-ghostty-vt 2>/dev/null || true)"
+[[ "$pc_ver" == "$VERSION" ]] || cf_die 'Installed pkg-config metadata failed verification.'
 printf '%s\n' "$VERSION" > "$CUTEFISH_WORKDIR/ghostty-vt-installed.version"
 chmod 0600 "$CUTEFISH_WORKDIR/ghostty-vt-installed.version"
 rm -rf -- "$EXTRACT_DIR" "$STAGE"

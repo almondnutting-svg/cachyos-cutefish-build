@@ -101,7 +101,7 @@ for txn in "${transactions[@]}"; do
     fi
 
     journal_copy="$(mktemp)"
-    if ! sudo cat -- "$journal" > "$journal_copy"; then
+    if ! sudo cat -- "$journal" | tee "$journal_copy" >/dev/null; then
         rm -f -- "$journal_copy"
         cf_die "Could not read recovery journal: $journal"
     fi
@@ -197,7 +197,9 @@ for txn in "${transactions[@]}"; do
         if [[ "$action" == OLD ]]; then
             previous="$txn/previous$path"
             parent="$(dirname -- "$path")"
-            cf_sudo_ensure_dir_tree "$parent" /usr || { cf_warn "Could not create destination directory: $parent"; recovery_failed=1; continue; }
+            tree_root=/usr
+            [[ "$parent" == /etc || "$parent" == /etc/* ]] && tree_root=/etc
+            cf_sudo_ensure_dir_tree "$parent" "$tree_root" || { cf_warn "Could not create destination directory: $parent"; recovery_failed=1; continue; }
             tmpdir="$(sudo mktemp -d -p "$parent" .cutefish-recovery.XXXXXX)" || {
                 cf_warn "Could not create atomic recovery directory beside $path"
                 recovery_failed=1

@@ -1,4 +1,4 @@
-# TTY installation — 0.1.4
+# TTY installation — 0.2.0
 
 Run every installer command as your normal user, **not** from a root shell and not with `sudo ./install.sh`. The installer requests sudo only for pacman and validated system operations.
 
@@ -8,15 +8,15 @@ Download the TAR.GZ and matching `.sha256` file into `~/Downloads`, then run:
 
 ```bash
 cd ~/Downloads
-sha256sum --check --ignore-missing cutefish-cachyos-installer-0.1.4.sha256
-tar -xzf cutefish-cachyos-installer-0.1.4.tar.gz
+sha256sum --check --ignore-missing cutefish-cachyos-installer-0.2.0.sha256
+tar -xzf cutefish-cachyos-installer-0.2.0.tar.gz
 cd cutefish-cachyos-installer
 chmod +x install.sh doctor.sh rollback.sh uninstall.sh recover.sh scripts/*.sh
 ```
 
 The checksum must report `OK`. If it fails, do not extract or run that archive.
 
-For ZIP, use `unzip -o cutefish-cachyos-installer-0.1.4.zip` instead of the TAR.GZ extraction command.
+For ZIP, use `unzip -o cutefish-cachyos-installer-0.2.0.zip` instead of the TAR.GZ extraction command.
 
 ## 2. Preflight
 
@@ -34,7 +34,7 @@ For a new installation:
 ./install.sh --profile full --jobs 1 --no-switch
 ```
 
-When migrating from installer 0.1.0, 0.1.1, 0.1.2 or 0.1.3 and you recognize the old installer-owned files, use this explicit legacy compatibility option:
+When migrating from installer 0.1.0 through 0.1.4 and you recognize the old installer-owned files, use this explicit legacy compatibility option:
 
 ```bash
 ./install.sh --profile full --jobs 1 --no-switch --trust-legacy-manifests

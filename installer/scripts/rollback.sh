@@ -58,7 +58,11 @@ fi
 
 cf_log 'Disabling Cutefish DM and restoring the saved display-manager state.'
 if systemctl cat cutefish-dm.service >/dev/null 2>&1; then
-    sudo systemctl disable --now cutefish-dm.service || cf_die 'Could not disable Cutefish DM; preserving the snapshot and current alias for manual recovery.'
+    if (( NO_START )); then
+        sudo systemctl disable cutefish-dm.service || cf_die 'Could not disable Cutefish DM; preserving the snapshot and current alias for manual recovery.'
+    else
+        sudo systemctl disable --now cutefish-dm.service || cf_die 'Could not disable Cutefish DM; preserving the snapshot and current alias for manual recovery.'
+    fi
 else
     cf_warn 'Cutefish DM unit is no longer installed; restoring the previous alias/default target without attempting to stop a missing unit.'
 fi

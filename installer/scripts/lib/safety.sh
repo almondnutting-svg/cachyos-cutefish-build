@@ -112,7 +112,19 @@ cf_ensure_transaction_root() {
 # installer. Unowned pre-existing files are user/system data: refusing them is
 # safer than overwriting them and later deleting them during uninstall.
 cf_installer_owns_path() {
-    local path="$1" manifest
+    local path="$1" manifest ledger old_path old_fp extra actual
+    ledger="$CUTEFISH_STATE_DIR/manifests/owned-files.tsv"
+    if [[ -f "$ledger" && ! -L "$ledger" ]]; then
+        while IFS=$'\t' read -r old_path old_fp extra || [[ -n "${old_path:-}" ]]; do
+            [[ "$old_path" == "$path" ]] || continue
+            [[ -z "${extra:-}" && "$old_fp" =~ ^[FL]:[0-9a-f]{64}$ ]] || return 1
+            actual="$(cf_path_fingerprint "$path" 2>/dev/null || true)"
+            [[ "$actual" == "$old_fp" ]] && return 0
+            cf_warn "Refusing to overwrite a previously installed file modified since installation: $path"
+            return 1
+        done < "$ledger"
+    fi
+
     local -a manifests=()
     shopt -s nullglob
     manifests+=("$CUTEFISH_STATE_DIR"/manifests/*.install_manifest.txt)
@@ -124,21 +136,8 @@ cf_installer_owns_path() {
     for manifest in "${manifests[@]}"; do
         [[ -f "$manifest" && ! -L "$manifest" ]] || continue
         if grep -Fxq -- "$path" "$manifest"; then
-            local ledger="$CUTEFISH_STATE_DIR/manifests/owned-files.tsv" old_path old_fp extra actual
-            if [[ -f "$ledger" && ! -L "$ledger" ]]; then
-                while IFS=$'\t' read -r old_path old_fp extra || [[ -n "${old_path:-}" ]]; do
-                    [[ "$old_path" == "$path" ]] || continue
-                    [[ -z "${extra:-}" && "$old_fp" =~ ^[FL]:[0-9a-f]{64}$ ]] || return 1
-                    actual="$(cf_path_fingerprint "$path" 2>/dev/null || true)"
-                    [[ "$actual" == "$old_fp" ]] && return 0
-                    cf_warn "Refusing to overwrite a previously installed file modified since installation: $path"
-                    return 1
-                done < "$ledger"
-                # The path is present in an older path-only manifest but has
-                # not yet been fingerprinted by this migration. Permit it only
-                # with an explicit legacy opt-in. A path already in the content
-                # ledger is never allowed through this fallback.
-            fi
+            # Path is in an older path-only manifest and not yet fingerprinted
+            # in owned-files.tsv. Permit replacement only with legacy opt-in.
             [[ "${CF_TRUST_LEGACY_MANIFESTS:-0}" == 1 ]] && return 0
             return 1
         fi
@@ -212,14 +211,17 @@ cf_update_ownership_ledger() {
         }
         while IFS=$'\t' read -r old_path old_fp extra || [[ -n "${old_path:-}" ]]; do
             [[ -n "${old_path:-}" && -z "${extra:-}" ]] || { cf_error 'Malformed ownership ledger entry.'; return 1; }
-            cf_validate_system_path "$old_path" 0 || { cf_error "Unsafe path in ownership ledger: $old_path"; return 1; }
+        if ! cf_validate_system_path "$old_path" 1; then
+            cf_error "Unsafe path in ownership ledger: $old_path"
+            return 1
+        fi
             [[ "$old_fp" =~ ^[FL]:[0-9a-f]{64}$ ]] || { cf_error "Invalid fingerprint in ownership ledger for $old_path"; return 1; }
             owned["$old_path"]="$old_fp"
         done < "$ledger"
     fi
     while IFS= read -r path || [[ -n "$path" ]]; do
         [[ -n "$path" ]] || continue
-        cf_validate_system_path "$path" 0 || { cf_error "Unsafe path in component manifest: $path"; return 1; }
+        cf_validate_system_path "$path" 1 || { cf_error "Unsafe path in component manifest: $path"; return 1; }
         [[ -f "$path" || -L "$path" ]] || continue # CMake manifests may also list directories.
         fingerprint="$(cf_path_fingerprint "$path")" || { cf_error "Could not fingerprint installed file: $path"; return 1; }
         owned["$path"]="$fingerprint"
@@ -232,31 +234,43 @@ cf_update_ownership_ledger() {
 }
 
 cf_validate_stage() {
-    local stage="$1" link target resolved entry
+    local stage="$1" link target resolved entry top_dir
+    local -a roots=() scan_roots=()
+    local special has_root=0
     [[ -d "$stage" && ! -L "$stage" ]] || { cf_error "Invalid staging directory: $stage"; return 1; }
-    local -a roots=()
-    local special
     while IFS= read -r -d '' entry; do roots+=("${entry##*/}"); done < <(find "$stage" -mindepth 1 -maxdepth 1 -print0)
     for entry in "${roots[@]}"; do
-        [[ "$entry" == usr ]] || { cf_error "Staging output contains unexpected top-level path: $entry"; return 1; }
-    done
-    [[ -d "$stage/usr" && ! -L "$stage/usr" ]] || { cf_error 'Staging output does not contain a real usr directory.'; return 1; }
-    special="$(find "$stage/usr" ! -type d ! -type f ! -type l -print -quit)"
-    [[ -z "$special" ]] || { cf_error "Staging tree contains an unsupported special file: $special"; return 1; }
-
-    while IFS= read -r -d '' link; do
-        target="$(readlink -- "$link")" || return 1
-        if [[ "$target" == /* ]]; then
-            [[ "$target" == /usr/* ]] || { cf_error "Absolute symlink escapes /usr: $link -> $target"; return 1; }
-            resolved="$(realpath -m -- "$stage$target" 2>/dev/null)" || return 1
-        else
-            resolved="$(realpath -m -- "$(dirname -- "$link")/$target" 2>/dev/null)" || return 1
-        fi
-        case "$resolved" in
-            "$stage/usr"|"$stage/usr"/*) ;;
-            *) cf_error "Staged symlink escapes /usr: $link -> $target"; return 1 ;;
+        case "$entry" in
+            usr|etc)
+                [[ -d "$stage/$entry" && ! -L "$stage/$entry" ]] || { cf_error "Staging output top-level $entry is not a real directory."; return 1; }
+                scan_roots+=("$stage/$entry")
+                has_root=1
+                ;;
+            *)
+                cf_error "Staging output contains unexpected top-level path: $entry"
+                return 1
+                ;;
         esac
-    done < <(find "$stage/usr" -type l -print0)
+    done
+    (( has_root )) || { cf_error 'Staging output does not contain /usr or /etc.'; return 1; }
+    for top_dir in "${scan_roots[@]}"; do
+        special="$(find "$top_dir" ! -type d ! -type f ! -type l -print -quit)"
+        [[ -z "$special" ]] || { cf_error "Staging tree contains an unsupported special file: $special"; return 1; }
+
+        while IFS= read -r -d '' link; do
+            target="$(readlink -- "$link")" || return 1
+            if [[ "$target" == /* ]]; then
+                [[ "$target" == /usr/* || "$target" == /etc/* ]] || { cf_error "Absolute symlink escapes /usr and /etc: $link -> $target"; return 1; }
+                resolved="$(realpath -m -- "$stage$target" 2>/dev/null)" || return 1
+            else
+                resolved="$(realpath -m -- "$(dirname -- "$link")/$target" 2>/dev/null)" || return 1
+            fi
+            case "$resolved" in
+                "$stage/usr"|"$stage/usr"/*|"$stage/etc"|"$stage/etc"/*) ;;
+                *) cf_error "Staged symlink escapes /usr and /etc: $link -> $target"; return 1 ;;
+            esac
+        done < <(find "$top_dir" -type l -print0)
+    done
     return 0
 }
 
@@ -265,7 +279,7 @@ cf_manifest_all_present() {
     [[ -f "$manifest" && ! -L "$manifest" ]] || return 1
     while IFS= read -r path || [[ -n "$path" ]]; do
         [[ -n "$path" ]] || continue
-        cf_validate_system_path "$path" 0 || return 1
+        cf_validate_system_path "$path" 1 || return 1
         [[ -e "$path" || -L "$path" ]] || return 1
     done < "$manifest"
 }
@@ -288,7 +302,7 @@ cf_install_staged_manifest() {
         [[ -n "$path" ]] || continue
         [[ -z "${seen_paths[$path]+x}" ]] || { cf_error "Duplicate install-manifest entry: $path"; return 1; }
         seen_paths["$path"]=1
-        cf_validate_system_path "$path" 0 || { cf_error "Refusing unsafe install-manifest path: $path"; return 1; }
+        cf_validate_system_path "$path" 1 || { cf_error "Refusing unsafe install-manifest path: $path"; return 1; }
         source="$stage$path"
         [[ -e "$source" || -L "$source" ]] || { cf_error "Manifest entry is missing from staging tree: $path"; return 1; }
         [[ -f "$source" || -L "$source" || -d "$source" ]] || { cf_error "Unsupported staged file type: $path"; return 1; }
@@ -364,7 +378,9 @@ cf_install_staged_manifest() {
             fi
         fi
 
-        if ! cf_sudo_ensure_dir_tree "$parent" /usr; then
+        local tree_root=/usr
+        [[ "$parent" == /etc || "$parent" == /etc/* ]] && tree_root=/etc
+        if ! cf_sudo_ensure_dir_tree "$parent" "$tree_root"; then
             cf_error "Could not create destination directory: $parent"
             failed=1
             break
@@ -529,8 +545,8 @@ cf_dm_unit_state_matches() {
     local actual_enabled expected_norm actual_norm
     [[ -n "$unit" ]] || return 0
     actual_enabled="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
-    case "$expected_enabled" in yes|enabled|linked|alias) expected_norm=enabled ;; enabled-runtime|linked-runtime) expected_norm=enabled-runtime ;; no|disabled) expected_norm=disabled ;; *) expected_norm="$expected_enabled" ;; esac
-    case "$actual_enabled" in yes|enabled|linked|alias) actual_norm=enabled ;; enabled-runtime|linked-runtime) actual_norm=enabled-runtime ;; no|disabled) actual_norm=disabled ;; *) actual_norm="$actual_enabled" ;; esac
+    case "$expected_enabled" in yes|enabled|linked|alias) expected_norm='enabled' ;; enabled-runtime|linked-runtime) expected_norm='enabled-runtime' ;; no|disabled) expected_norm='disabled' ;; *) expected_norm="$expected_enabled" ;; esac
+    case "$actual_enabled" in yes|enabled|linked|alias) actual_norm='enabled' ;; enabled-runtime|linked-runtime) actual_norm='enabled-runtime' ;; no|disabled) actual_norm='disabled' ;; *) actual_norm="$actual_enabled" ;; esac
     [[ "$actual_norm" == "$expected_norm" ]] || return 1
     if [[ "$skip_active" == 1 && "$expected_active" == yes ]]; then return 0; fi
     if [[ "$expected_active" == yes ]]; then
@@ -671,7 +687,7 @@ cf_merge_owned_manifest() {
         [[ -f "$input" && ! -L "$input" ]] || continue
         while IFS= read -r path || [[ -n "$path" ]]; do
             [[ -n "$path" ]] || continue
-            if ! cf_validate_system_path "$path" 0; then
+            if ! cf_validate_system_path "$path" 1; then
                 if [[ "$input" == "$current" ]]; then
                     rm -f -- "$tmp"
                     cf_error "Unsafe path in newly generated install manifest: $path"
@@ -719,7 +735,7 @@ cf_read_dm_snapshot() {
     file_meta="$(sudo stat -c '%u:%a' -- "$file" 2>/dev/null)" || return 1
     [[ "$dir_meta" == 0:700 && "$file_meta" == 0:600 ]] || return 1
     tmp="$(mktemp)"
-    if ! sudo cat -- "$file" > "$tmp"; then rm -f "$tmp"; return 1; fi
+    if ! sudo cat -- "$file" | tee "$tmp" >/dev/null; then rm -f "$tmp"; return 1; fi
     while IFS='=' read -r key value || [[ -n "${key:-}" ]]; do
         [[ -n "$key" && -z "${seen[$key]+x}" ]] || { rm -f "$tmp"; return 1; }
         seen[$key]=1

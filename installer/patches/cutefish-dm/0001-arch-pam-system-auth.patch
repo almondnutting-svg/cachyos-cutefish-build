@@ -1,0 +1,62 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5f7f382..a86f2cf 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -50,9 +50,17 @@ install(TARGETS cutefish-dm DESTINATION ${CMAKE_INSTALL_BINDIR})
+ install(TARGETS cutefish-dm-helper DESTINATION ${CMAKE_INSTALL_LIBEXECDIR})
+ install(PROGRAMS data/cutefish-dm-session DESTINATION ${CMAKE_INSTALL_LIBEXECDIR})
+ install(FILES data/cutefish-dm.service DESTINATION /usr/lib/systemd/system)
+-install(FILES data/cutefish-dm.pam DESTINATION ${CMAKE_INSTALL_FULL_SYSCONFDIR}/pam.d
++set(_cutefish_dm_pam "${CMAKE_CURRENT_SOURCE_DIR}/data/cutefish-dm.pam")
++set(_cutefish_dm_greeter_pam "${CMAKE_CURRENT_SOURCE_DIR}/data/cutefish-dm-greeter.pam")
++if(EXISTS "/etc/pam.d/system-auth" AND NOT EXISTS "/etc/pam.d/common-auth")
++    set(_cutefish_dm_pam "${CMAKE_CURRENT_SOURCE_DIR}/data/cutefish-dm-arch.pam")
++    set(_cutefish_dm_greeter_pam "${CMAKE_CURRENT_SOURCE_DIR}/data/cutefish-dm-greeter-arch.pam")
++endif()
++set(CUTEFISH_DM_PAM_CONFIG "${_cutefish_dm_pam}" CACHE FILEPATH "PAM service file for Cutefish DM user login")
++set(CUTEFISH_DM_GREETER_PAM_CONFIG "${_cutefish_dm_greeter_pam}" CACHE FILEPATH "PAM service file for Cutefish DM greeter")
++install(FILES "${CUTEFISH_DM_PAM_CONFIG}" DESTINATION ${CMAKE_INSTALL_FULL_SYSCONFDIR}/pam.d
+         RENAME cutefish-dm)
+-install(FILES data/cutefish-dm-greeter.pam DESTINATION ${CMAKE_INSTALL_FULL_SYSCONFDIR}/pam.d
++install(FILES "${CUTEFISH_DM_GREETER_PAM_CONFIG}" DESTINATION ${CMAKE_INSTALL_FULL_SYSCONFDIR}/pam.d
+         RENAME cutefish-dm-greeter)
+ install(FILES data/org.cutefish.DisplayManager.conf
+         DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/dbus-1/system.d)
+diff --git a/data/cutefish-dm-arch.pam b/data/cutefish-dm-arch.pam
+new file mode 100644
+index 0000000..f8155a6
+--- /dev/null
++++ b/data/cutefish-dm-arch.pam
+@@ -0,0 +1,16 @@
++#%PAM-1.0
++
++auth       requisite   pam_nologin.so
++auth       required    pam_succeed_if.so user != root quiet_success
++auth       include     system-login
++-auth      optional    pam_gnome_keyring.so
++
++account    include     system-login
++
++password   include     system-login
++-password  optional    pam_gnome_keyring.so use_authtok
++
++session    optional    pam_keyinit.so force revoke
++session    include     system-login
++-session   optional    pam_gnome_keyring.so auto_start
++session    optional    pam_env.so envfile=/etc/locale.conf
+diff --git a/data/cutefish-dm-greeter-arch.pam b/data/cutefish-dm-greeter-arch.pam
+new file mode 100644
+index 0000000..78a1e72
+--- /dev/null
++++ b/data/cutefish-dm-greeter-arch.pam
+@@ -0,0 +1,10 @@
++#%PAM-1.0
++
++auth       required    pam_permit.so
++account    required    pam_permit.so
++password   required    pam_deny.so
++session    optional    pam_keyinit.so force revoke
++session    required    pam_limits.so
++session    required    pam_unix.so
++session    optional    pam_systemd.so
++session    required    pam_env.so

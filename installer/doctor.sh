@@ -29,7 +29,7 @@ cf_gpu_egl_check() {
     local output status es_line es_version
     cf_have eglinfo || { cf_error 'eglinfo is not installed (Arch package: mesa-utils).'; return 1; }
     status=0
-    output="$(eglinfo --display gbm 2>&1)" || status=$?
+    output="$(eglinfo -p gbm 2>&1)" || status=$?
     if (( status != 0 )); then
         printf '%s\n' "$output" | tail -n 18
         return 1
@@ -43,10 +43,24 @@ cf_gpu_egl_check() {
         cf_error "OpenGL ES 2.0 or newer is required; detected $es_version."
         return 1
     }
-    printf '%s\n' "$output" | grep -E 'EGL version string:|OpenGL ES profile version string:' | head -n 4
+    printf '%s\n' "$output" | grep -E 'EGL version string:|OpenGL ES profile version string:|EGL driver name:|OpenGL ES profile renderer:' | head -n 6
 }
 
-printf '\nCutefish CachyOS Installer — diagnostics (%s)\n' "$MODE"
+cf_detect_cpu_isa() {
+    local hwcaps
+    hwcaps="$(/lib/ld-linux-x86-64.so.2 --help 2>/dev/null || true)"
+    if grep -Eq 'x86-64-v4[[:space:]]*\(supported' <<< "$hwcaps"; then
+        printf 'x86-64-v4'
+    elif grep -Eq 'x86-64-v3[[:space:]]*\(supported' <<< "$hwcaps"; then
+        printf 'x86-64-v3'
+    elif grep -Eq 'x86-64-v2[[:space:]]*\(supported' <<< "$hwcaps"; then
+        printf 'x86-64-v2'
+    else
+        printf 'x86-64'
+    fi
+}
+
+printf '\nCutefish CachyOS Installer 0.2.0 — diagnostics (%s)\n' "$MODE"
 printf 'Date: %s\nHost: %s / %s\n' "$(date -Is)" "$(uname -s)" "$(uname -m)"
 if [[ -r /etc/os-release ]]; then
     # shellcheck disable=SC1091
@@ -67,6 +81,17 @@ if [[ "$MODE" == preflight ]]; then
         if [[ "$id" == arch || "$id" == cachyos || " $id_like " == *' arch '* ]]; then ok "Arch-family distribution: ${PRETTY_NAME:-$id}"; else fail "Unsupported distribution: ${PRETTY_NAME:-unknown}"; fi
     else fail '/etc/os-release is unavailable'; fi
     command -v sudo >/dev/null 2>&1 && ok 'sudo available' || fail 'sudo is required'
+    isa="$(cf_detect_cpu_isa)"
+    ok "CPU ISA level: $isa"
+    if [[ -r /etc/pacman.conf ]]; then
+        if [[ "$isa" != x86-64-v4 ]] && grep -qE '^\[cachyos-(core-|extra-)?v4\]' /etc/pacman.conf; then
+            fail "pacman.conf enables x86-64-v4 repos on a $isa CPU"
+        elif [[ "$isa" != x86-64-v3 && "$isa" != x86-64-v4 ]] && grep -qE '^\[cachyos-(core-|extra-)?v3\]' /etc/pacman.conf; then
+            fail "pacman.conf enables x86-64-v3 repos on a $isa CPU"
+        else
+            ok 'Configured pacman repositories are ISA-compatible'
+        fi
+    fi
 
     printf '\n[Disk and memory]\n'
     free_kib="$(df -Pk -- "$CUTEFISH_WORKDIR" | awk 'NR == 2 {print $4}')"
@@ -77,15 +102,20 @@ if [[ "$MODE" == preflight ]]; then
     if awk -v free_kib="$free_kib" -v min_gib="$min_gib" 'BEGIN {exit !(free_kib >= min_gib * 1048576)}'; then
         ok "${free_gib} GiB free in workspace filesystem (minimum ${min_gib} GiB)"
     else fail "Only ${free_gib} GiB free; at least ${min_gib} GiB is required for this source build. Free space or choose a larger CUTEFISH_WORKDIR."; fi
+    tmp_free_kib="$(df -Pk -- /tmp | awk 'NR == 2 {print $4}')"
+    if [[ "$tmp_free_kib" =~ ^[0-9]+$ ]] && (( tmp_free_kib < 4194304 )); then
+        ok "/tmp has $(awk -v kb="$tmp_free_kib" 'BEGIN {printf "%.1f", kb/1048576}') GiB free; build.sh redirects TMPDIR to $CUTEFISH_TMP_DIR"
+    fi
     mem_kib="$(cf_effective_memory_kib)"
     mem_gib="$(awk -v kb="$mem_kib" 'BEGIN {printf "%.1f", kb/1048576}')"
     if awk -v m="$mem_gib" 'BEGIN {exit !(m >= 8)}'; then
         ok "${mem_gib} GiB RAM detected"
     else
-        warn "Only ${mem_gib} GiB RAM detected. This is a heavy C++/Skia/PDFium build; use --jobs 1 and expect long builds or possible OOM even with swap."
+        warn "Only ${mem_gib} GiB RAM detected. Defaulting to --jobs 1; Skia/PDFium remain memory-heavy even with swap/ZRAM."
     fi
-    jobs="$(swapon --show --noheadings --bytes 2>/dev/null | awk '{s += $3} END {printf "%.1f", s/1073741824}')"
-    warn "Active swap: ${jobs} GiB (swap can reduce OOM risk but does not replace RAM)."
+    swap_gib="$(swapon --show --noheadings --bytes 2>/dev/null | awk '{s += $3} END {printf "%.1f", s/1073741824}')"
+    warn "Active swap: ${swap_gib} GiB (swap can reduce OOM risk but does not replace RAM)."
+
     printf '\n[Workspace and privileged transaction state]\n'
     ok "Workspace is owned by UID $(id -u): $CUTEFISH_WORKDIR"
     if sudo -n true 2>/dev/null; then
@@ -107,13 +137,25 @@ if [[ "$MODE" == preflight ]]; then
     fi
 else
     printf '\n[Installed desktop]\n'
-    for bin in cutefish-compositor cutefish-session cutefish-dm; do
+    for bin in cutefish-compositor cutefish-session cutefish-wayland-session cutefish-dm cutefish-filemanager cutefish-settings cutefish-terminal; do
         if command -v "$bin" >/dev/null 2>&1; then ok "$bin installed"; else fail "$bin not found in PATH"; fi
     done
+    if [[ "$CUTEFISH_PROFILE" == full ]]; then
+        for app_check in \
+            "cutefish-text-editor|/usr/share/applications/cutefish-text-editor.desktop|Text Editor" \
+            "cutefish-system-monitor|/usr/share/applications/cutefish-system-monitor.desktop|System Monitor"; do
+            IFS='|' read -r app_bin app_desktop app_label <<< "$app_check"
+            if command -v "$app_bin" >/dev/null 2>&1 && [[ -f "$app_desktop" ]]; then
+                ok "$app_label installed independently ($app_bin + $app_desktop)"
+            else
+                fail "$app_label missing ($app_bin or $app_desktop)"
+            fi
+        done
+    fi
     session_found=0
     for file in /usr/share/wayland-sessions/*.desktop; do
         [[ -f "$file" ]] || continue
-        if grep -Eqi '^(Name=.*Cutefish|Exec=.*cutefish-session)' "$file"; then
+        if grep -Eqi '^(Name=.*Cutefish|Exec=.*cutefish)' "$file"; then
             ok "Wayland session entry found: $file"; session_found=1; break
         fi
     done
@@ -121,6 +163,22 @@ else
 
     if systemctl is-active --quiet systemd-logind.service; then ok 'systemd-logind.service active'; else fail 'systemd-logind.service is not active'; fi
     if systemctl cat cutefish-dm.service >/dev/null 2>&1; then ok 'cutefish-dm.service unit is installed'; else fail 'cutefish-dm.service unit is missing'; fi
+    if [[ -x /usr/libexec/cutefish-dm-helper || -x /usr/lib/cutefish-dm-helper ]]; then
+        ok 'cutefish-dm-helper executable present'
+    else
+        fail 'cutefish-dm-helper executable missing'
+    fi
+    for pam_file in /etc/pam.d/cutefish-dm /etc/pam.d/cutefish-dm-greeter /etc/pam.d/cutefish-auth; do
+        if [[ -f "$pam_file" ]]; then
+            if grep -q 'common-auth\|common-session\|common-account' "$pam_file"; then
+                fail "Debian PAM reference found in $pam_file (incompatible with Arch/CachyOS)"
+            else
+                ok "PAM configuration present: $pam_file"
+            fi
+        else
+            fail "Missing PAM configuration: $pam_file"
+        fi
+    done
     if [[ -d /dev/dri ]] && compgen -G '/dev/dri/card[0-9]*' >/dev/null; then
         ok 'DRM/KMS card node present'
     else fail 'No DRM/KMS card device under /dev/dri'; fi

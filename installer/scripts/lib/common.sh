@@ -5,11 +5,13 @@ IFS=$'\n\t'
 umask 077
 
 CF_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+export CF_ROOT
 : "${CUTEFISH_WORKDIR:=${HOME}/.cache/cutefish-cachyos}"
 : "${CUTEFISH_SOURCE_DIR:=${CUTEFISH_WORKDIR}/upstream}"
 : "${CUTEFISH_BUILD_DIR:=${CUTEFISH_WORKDIR}/build}"
 : "${CUTEFISH_STATE_DIR:=${CUTEFISH_WORKDIR}/state}"
 : "${CUTEFISH_LOG_DIR:=${CUTEFISH_WORKDIR}/logs}"
+: "${CUTEFISH_TMP_DIR:=${CUTEFISH_WORKDIR}/tmp}"
 
 # Detect whether a value was explicitly supplied by the caller. Saved state is
 # used for management commands, but explicit environment/CLI values win.
@@ -202,7 +204,7 @@ cf_prepare_workspace() {
     esac
 
     CUTEFISH_WORKDIR="$wd_real"
-    for entry in CUTEFISH_SOURCE_DIR CUTEFISH_BUILD_DIR CUTEFISH_STATE_DIR CUTEFISH_LOG_DIR; do
+    for entry in CUTEFISH_SOURCE_DIR CUTEFISH_BUILD_DIR CUTEFISH_STATE_DIR CUTEFISH_LOG_DIR CUTEFISH_TMP_DIR; do
         local supplied="${!entry}"
         [[ ! -L "$supplied" ]] || cf_die "$entry must not be a symlink: $supplied"
         dir_real="$(realpath -m -- "$supplied")" || cf_die "Cannot resolve $entry: $supplied"
@@ -210,7 +212,7 @@ cf_prepare_workspace() {
             "$wd_real"/*) ;;
             *) cf_die "$entry must remain inside CUTEFISH_WORKDIR: $dir_real" ;;
         esac
-        # These four directories are direct children by design. This also
+        # These subdirectories are direct children by design. This also
         # prevents a symlink hidden in an intermediate workspace component.
         [[ "$(dirname -- "$dir_real")" == "$wd_real" ]] || cf_die "$entry must be a direct child of CUTEFISH_WORKDIR: $dir_real"
         printf -v "$entry" '%s' "$dir_real"
@@ -223,7 +225,10 @@ cf_prepare_workspace() {
         mode="$(stat -c '%a' -- "$wd_real")"
         [[ "$mode" == 700 ]] || cf_die "Workspace permissions must already be 0700 (found $mode): $wd_real. Review the path, then run: chmod 700 '$wd_real'"
     else
-        mkdir -p -m 0700 -- "$wd_real"
+        local wd_parent
+        wd_parent="$(dirname -- "$wd_real")"
+        [[ -d "$wd_parent" ]] || mkdir -p -- "$wd_parent"
+        mkdir -m 0700 -- "$wd_real"
     fi
 
     # Existing workspaces from earlier installer revisions are adopted only
@@ -236,7 +241,7 @@ cf_prepare_workspace() {
         shopt -s nullglob dotglob
         for entry in "$wd_real"/*; do
             case "${entry##*/}" in
-                upstream|build|state|logs|bin|ghostty-vt-bootstrap|ghostty-vt-installed.version|.install-transaction.*) ;;
+                upstream|build|state|logs|tmp|bin|ghostty-vt-bootstrap|ghostty-vt-installed.version|lzfse-bootstrap|lzfse-installed.version|.install-transaction.*) ;;
                 *) cf_die "Workspace contains an unrecognized entry; refusing to adopt or modify it: $entry" ;;
             esac
         done

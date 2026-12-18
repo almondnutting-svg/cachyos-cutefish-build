@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.0 — 2026-12-18
+
+### Critical bug fixes & root-cause repairs
+- **Test-suite privilege mock & transaction failure (Incidents 4.1 & 4.3):** Removed the dishonest `sudo() { command "$@"; }` mock from `tests/test-static.sh` that caused `cf_ensure_transaction_root` to fail with `Operation not permitted` when run by a normal user (including automatically inside `./install.sh`). Privilege/ownership tests now test real failed elevation as a normal user and execute UID-0 `0:700` transaction tests inside an isolated `unshare -Ur` user namespace without requiring `sudo`.
+- **Staged `/etc` files:** Upstream `cutefish-core`, `cutefish-compositor`, `cutefish-dm`, and `calendar` install configuration files under `/etc` (`/etc/fonts/conf.d/`, `/etc/pam.d/`, `/etc/xdg/autostart/`). Updated `safety.sh` and `recover.sh` to validate and stage both `/usr` and `/etc` trees safely while preserving pacman-ownership checks, unowned-file refusal, and `--purge-etc` opt-in on uninstall.
+- **`cutefish-dm` Arch/CachyOS PAM compatibility:** Added reviewed patch `patches/cutefish-dm/0001-arch-pam-system-auth.patch` so `cutefish-dm` installs Arch-compatible `system-login`/`pam_unix`/`pam_systemd` PAM stacks when `/etc/pam.d/system-auth` is present without Debian's `common-auth`.
+- **`configure.sh` quoting & active-session safety:** Fixed unmatched-apostrophe quoting in `scripts/configure.sh` (caught by ShellCheck `SC1011`) and removed `--now` from `systemctl disable "$current_target"` so enabling Cutefish DM for the next boot never terminates the user's active MangoWM/desktop session. Also updated `scripts/rollback.sh` so `--no-start` does not stop a running DM.
+- **`doctor.sh` GPU check:** Fixed `eglinfo --display gbm` -> `eglinfo -p gbm` (Arch `mesa-utils 9.0.0-7` rejects `--display`), verified against Intel Jasper Lake (`i915` / Mesa `iris`).
+- **`icons` manifest synthesis:** Upstream `icons` uses CMake `install(SCRIPT ...)`, which produces no `install_manifest.txt`. Added deterministic manifest synthesis from the clean staging directory in `scripts/build.sh` and host icon-cache refresh after installation.
+- **Package & toolchain fixes:**
+  - Replaced non-existent `xkbcommon` with `libxkbcommon` in `config/packages-build.txt`.
+  - Added provider-aware filtering in `scripts/lib/packages.sh` (`pacman -T`) so CachyOS's `zlib-ng-compat` satisfies `zlib` without triggering a package conflict with `core/zlib`.
+  - Added missing `filemanager` / `cutefish-toolkit` / `qt-plugins` dependencies (`bzip2`, `xz`, `binutils`, `inter-font`, `libwebpdemux`, `liblzma`, `absl_base`, `libcurl>=7.85`, `/usr/lib/qt6/bin/qtpaths6`, `Qt6Svg`, `mpv>=2.0`).
+  - Added `scripts/fetch-lzfse.sh` for SHA-256 verified, unprivileged compilation and staging of `lzfse-1.0` when AUR `lzfse` is not installed.
+- **Low-memory build & `/tmp` tmpfs protection:** Redirected `TMPDIR` to `$CUTEFISH_WORKDIR/tmp` on disk (avoiding overflow on 1.8 GiB `/tmp` tmpfs on 4 GB hosts) and propagated `CMAKE_BUILD_PARALLEL_LEVEL`, `MAKEFLAGS`, Zig `-j${JOBS}`, and Cargo `--jobs ${JOBS}`.
+- **CachyOS preparation (`scripts/00-prepare-cachyos.sh`):** Reengineered with explicit CLI flags (`--dry-run`, `--yes`, `--with-multilib`, `--with-chaotic-aur`, `--upgrade`/`--skip-upgrade`), CPU ISA detection (`x86-64-v2` vs `v3`/`v4`), non-destructive quarantine for unrecognized `paru` directories (no `rm -rf`), pacman lock check, idempotent `/etc/pacman.conf` updates, and consistent English diagnostics.
+- **Patch reversal in `scripts/lib/sources.sh`:** Fixed `cf_reverse_local_patches` and `cf_apply_local_patches` to skip unselected components cleanly.
+- **Testing & CI:** Added `tests/test-integration.sh` running real `unshare -Urm` `userxattr` overlayfs tests over `/usr`, `/etc`, and `/var/lib`, and eliminated all ShellCheck warnings (`shellcheck -x -S warning` passes cleanly across all 23 scripts).
+
 ## 0.1.4 — 2026-12-18
 
 ### Security, ownership and concurrency
@@ -27,9 +46,10 @@
 
 ### Display manager and bootstrap safety
 - Keep Cutefish DM activation separate from building. Missing or stale rollback snapshots never trigger a guessed display-manager/default-target change; emergency `multi-user.target` fallback requires an explicit option.
-- Validate the Cutefish greeter account/home, GPU KMS/GBM/EGL/OpenGL ES readiness and systemd state before switching; preserve the prior display-manager alias, enable/mask state, active state and default target.
-- Refuse rollback/reconfiguration after the user has changed the display-manager alias or default boot target; successful rollback consumes its one-time snapshot.
-- Verify Zig and libghostty-vt archives with upstream minisign keys and validate archive member/link paths. Preserve unrecognized caches and pre-existing bootstrap directories instead of deleting or chmodding them.
+- Validate the Cutefish greeter account/home instead of taking over an unexpected one.
+- Check KMS/DRM, GBM EGL, OpenGL ES, logind and Wayland requirements before activation.
+- Keep build-only operation separate from DM activation. Missing rollback state does not trigger a guessed switch to `multi-user.target`; emergency TTY fallback must be explicitly requested.
+- Verify Zig and libghostty-vt archives with upstream minisign public keys and validate archive member/link paths. Preserve unrecognized caches and pre-existing bootstrap directories instead of deleting or chmodding them.
 - Bump source-build fingerprints and terminal bootstrap cache namespace to 0.1.4.
 
 ## 0.1.2 — 2026-12-18

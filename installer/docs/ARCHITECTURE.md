@@ -6,11 +6,11 @@ The installer targets the current upstream Cutefish Wayland desktop on x86_64 Ca
 
 ## Workflow
 
-1. A full `pacman -Syu` installs selected build/runtime dependencies. Partial upgrades are intentionally avoided on Arch-based systems.
-2. The main `cutefishos/cutefish` workspace and each selected repository are cloned through a temporary path. The repository origin and Git HEAD are verified before build/update.
-3. Upstream-pinned Skia and PDFium helper scripts run as the unprivileged user. A generated Ninja wrapper caps all helper-script Ninja invocations to `JOBS`.
-4. Terminal's signed Zig/libghostty-vt dependencies are verified with upstream minisign public keys, staged under `/usr`, and installed through the shared validated file installer.
-5. CMake components are configured, compiled and installed in the exact order in `config/components.conf`, matching the current upstream build guide. Each component records its source/configuration fingerprint and install manifest.
+1. A single `pacman -Syu --needed` pass installs selected build/runtime dependencies (filtering virtual providers such as `zlib-ng-compat` satisfying `zlib`). Partial upgrades are intentionally avoided on Arch-based systems.
+2. The main `cutefishos/cutefish` workspace and each selected repository are cloned through a temporary path. The repository origin and Git HEAD are verified before build/update, and reviewed local patches (e.g., Arch PAM for `cutefish-dm`) are applied.
+3. Upstream-pinned Skia and PDFium helper scripts run as the unprivileged user. A generated Ninja wrapper plus `CMAKE_BUILD_PARALLEL_LEVEL` and `MAKEFLAGS` cap all builds to `JOBS`, and `TMPDIR` is redirected to `$CUTEFISH_WORKDIR/tmp` off small `/tmp` tmpfs.
+4. `lzfse-1.0` (`scripts/fetch-lzfse.sh`, if not already installed) and terminal's signed Zig/libghostty-vt (`scripts/fetch-ghostty-vt.sh`) are verified, built unprivileged with `-j${JOBS}`, and installed via the shared validated staging path.
+5. CMake components are configured, compiled and installed in the exact order in `config/components.conf`, matching the current upstream build guide (synthesizing manifests for `install(SCRIPT ...)` components such as `icons`). Each component records its source/configuration fingerprint and install manifest.
 6. Optional Computer Use is exported from the selected Git revision into a temporary directory; Debian-only Cargo config is removed from that copy only. Cargo builds as the normal user.
 7. If `--enable-dm` was supplied, GPU/session readiness is checked, the unprivileged greeter account is validated, and a root-only rollback snapshot is recorded before any systemd transition.
 
@@ -18,10 +18,10 @@ The installer targets the current upstream Cutefish Wayland desktop on x86_64 Ca
 
 CMake configure/build/install scripts run as the normal user. `cmake --install` runs with `DESTDIR` pointing into the private workspace. Before any system file is changed, the installer validates:
 
-- every manifest path is absolute and within `/usr`;
+- every manifest path is absolute and within `/usr` or `/etc`;
 - no dot/dot-dot, control character, duplicate path, or parent-symlink escape is present;
 - every manifest entry exists in the stage;
-- the stage contains only `/usr`, ordinary files/directories/symlinks, and symlinks that remain inside staged `/usr`;
+- the stage contains only `usr` and/or `etc`, ordinary files/directories/symlinks, and symlinks that remain inside staged `/usr` or `/etc`;
 - no destination file is owned by pacman and no regular directory is replaced by a file.
 
 Each destination is backed up (if it already existed), journaled, written to a root-created temporary directory on the same filesystem, and atomically renamed into place. A failed component install restores touched paths. An interrupted process leaves a root-owned journal and backups under `/var/lib/cutefish-cachyos-installer/transactions/.install-transaction.*`, outside the user-writable build workspace. `./recover.sh` validates the root-owned journal, backup metadata, destination paths and fingerprints before replaying in reverse. It also recognizes the old workspace location from installer 0.1.0–0.1.2 during migration.

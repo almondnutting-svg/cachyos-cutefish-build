@@ -4,6 +4,8 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/lib/common.sh"
 # shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/packages.sh"
+# shellcheck disable=SC1091
 source "$SCRIPT_DIR/lib/sources.sh"
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/lib/safety.sh"
@@ -46,7 +48,16 @@ cf_require ninja
 cf_require pkg-config
 cf_require git
 cf_require realpath
+
+# Keep large compiler/linker temporary files off small /tmp tmpfs on 4 GB hosts.
+export TMPDIR="$CUTEFISH_TMP_DIR"
+export CMAKE_BUILD_PARALLEL_LEVEL="$JOBS"
+export MAKEFLAGS="-j${JOBS}"
 export PKG_CONFIG_PATH="/usr/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+if [[ -d /usr/lib/qt6/bin && ":$PATH:" != *":/usr/lib/qt6/bin:"* ]]; then
+    export PATH="/usr/lib/qt6/bin:$PATH"
+fi
+
 cf_prepare_ninja_wrapper
 cf_check_build_toolchain
 
@@ -106,12 +117,37 @@ done
 (( ${#REPOS[@]} > 0 )) || cf_die 'No components selected for build.'
 
 need_terminal=0
+need_filemanager=0
 for repo in "${REPOS[@]}"; do
-    if [[ "$repo" == terminal ]]; then need_terminal=1; fi
+    [[ "$repo" == terminal ]] && need_terminal=1
+    [[ "$repo" == filemanager ]] && need_filemanager=1
 done
+if (( need_filemanager )); then
+    "$SCRIPT_DIR/fetch-lzfse.sh"
+fi
 if (( need_terminal )); then
     "$SCRIPT_DIR/fetch-ghostty-vt.sh"
 fi
+
+# Some components (notably icons) install via CMake install(SCRIPT ...), which
+# does not populate install_manifest.txt. Derive a deterministic manifest from
+# the private clean stage directory in that case.
+cf_finalize_stage_manifest() {
+    local repo="$1" stage="$2" manifest_out="$3"
+    if [[ "$repo" == icons ]]; then
+        # Icon caches are regenerated on the host after installation rather than
+        # tracked as immutable content-fingerprinted files.
+        rm -f -- "$stage/usr/share/icons/Cutefish/icon-theme.cache"
+    fi
+    if [[ -s "$manifest_out" ]]; then
+        return 0
+    fi
+    cf_log "Synthesizing install manifest from clean staging tree for $repo."
+    : > "$manifest_out"
+    while IFS= read -r -d '' item; do
+        printf '%s\n' "${item#"$stage"}" >> "$manifest_out"
+    done < <(find "$stage" \( -type f -o -type l \) -print0 | sort -z)
+}
 
 for repo in "${REPOS[@]}"; do
     src="$(cf_repo_path "$repo")"
@@ -123,7 +159,7 @@ for repo in "${REPOS[@]}"; do
     commit="$(git -C "$src" rev-parse HEAD)"
     cmake_version="$(cmake --version | awk 'NR == 1 {print $3}')"
     compiler_version="$(clang++ --version | awk 'NR == 1 {print $0}')"
-    fingerprint="installer=0.1.4|${commit}|${BUILD_TYPE}|clang=${compiler_version}|cmake=${cmake_version}|arch=$(uname -m)|prefix=/usr|BUILD_TESTING=OFF|profile=${CUTEFISH_PROFILE}|patches=${PATCH_FINGERPRINT}"
+    fingerprint="installer=0.2.0|${commit}|${BUILD_TYPE}|clang=${compiler_version}|cmake=${cmake_version}|arch=$(uname -m)|prefix=/usr|BUILD_TESTING=OFF|profile=${CUTEFISH_PROFILE}|patches=${PATCH_FINGERPRINT}"
 
     if cf_fingerprint_matches "$repo" "$fingerprint" && cf_manifest_all_present "$current_manifest"; then
         cf_log "Resume: $repo is already installed at the recorded source/build configuration."
@@ -159,8 +195,13 @@ for repo in "${REPOS[@]}"; do
 
     cf_log "===== STAGE INSTALL: $repo (without root) ====="
     DESTDIR="$stage" cmake --install "$cmake_build"
+    cf_finalize_stage_manifest "$repo" "$stage" "$cmake_build/install_manifest.txt"
     [[ -s "$cmake_build/install_manifest.txt" ]] || cf_die "CMake produced no install manifest for $repo."
     cf_install_staged_manifest "$stage" "$cmake_build/install_manifest.txt" || cf_die "Validated staging/install failed for $repo."
+
+    if [[ "$repo" == icons ]] && [[ -d /usr/share/icons/Cutefish ]] && cf_have gtk-update-icon-cache; then
+        sudo gtk-update-icon-cache -f -t /usr/share/icons/Cutefish || cf_warn 'Could not update /usr/share/icons/Cutefish icon cache.'
+    fi
 
     install -m 0600 -- "$cmake_build/install_manifest.txt" "$current_manifest"
     cf_merge_owned_manifest "$legacy_manifest" "$manifest" "$manifest" || cf_die "Could not migrate legacy uninstall manifest for $repo."
@@ -176,7 +217,7 @@ if [[ "$WITH_COMPUTER_USE" == 1 ]]; then
     [[ -f "$src/Cargo.toml" ]] || cf_die 'Computer Use Cargo.toml is missing.'
     cf_require cargo
     commit="$(git -C "$src" rev-parse HEAD)"
-    fingerprint="installer=0.1.4|${commit}|cargo-release|profile=full"
+    fingerprint="installer=0.2.0|${commit}|cargo-release|profile=full"
     manifest="$(cf_manifest_path "$repo")"
     current_manifest="$(cf_current_manifest_path "$repo")"
     legacy_manifest="$(cf_legacy_manifest_path "$repo")"
@@ -186,7 +227,7 @@ if [[ "$WITH_COMPUTER_USE" == 1 ]]; then
         # Export a clean tracked source snapshot. The Debian-only .cargo
         # config is deliberately excluded without modifying the user's clone.
         tmp_source="$(mktemp -d "${CUTEFISH_WORKDIR}/computer-use-build.XXXXXX")"
-        printf 'installer=0.1.4\n' > "$tmp_source/.cutefish-computer-use-build"
+        printf 'installer=0.2.0\n' > "$tmp_source/.cutefish-computer-use-build"
         chmod 0600 "$tmp_source/.cutefish-computer-use-build"
         if ! git -C "$src" archive --format=tar HEAD | tar -x -C "$tmp_source"; then
             rm -rf -- "$tmp_source"
@@ -201,13 +242,13 @@ if [[ "$WITH_COMPUTER_USE" == 1 ]]; then
         # The Debian-only Cargo configuration is removed after applying local
         # changes so a modified config cannot accidentally reintroduce it.
         rm -f -- "$tmp_source/.cargo/config" "$tmp_source/.cargo/config.toml"
-        cf_log 'Building optional Computer Use MCP server from an isolated source export with Cargo/crates.io configuration.'
+        cf_log "Building optional Computer Use MCP server (${JOBS} job(s)) from an isolated source export."
         cargo_status=0
         if [[ -f "$tmp_source/Cargo.lock" ]]; then
-            (cd "$tmp_source" && cargo build --release --locked) || cargo_status=$?
+            (cd "$tmp_source" && cargo build --release --locked --jobs "$JOBS") || cargo_status=$?
         else
             cf_warn 'Upstream Computer Use checkout has no Cargo.lock; Cargo will resolve dependency versions online.'
-            (cd "$tmp_source" && cargo build --release) || cargo_status=$?
+            (cd "$tmp_source" && cargo build --release --jobs "$JOBS") || cargo_status=$?
         fi
         binary="$tmp_source/target/release/cutefish-computer-use"
         if (( cargo_status != 0 )) || [[ ! -x "$binary" ]]; then

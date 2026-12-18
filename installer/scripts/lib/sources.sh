@@ -67,12 +67,9 @@ cf_write_source_lock() {
     local tmp repo path commit
     tmp="$(mktemp "${CUTEFISH_STATE_DIR}/.sources.lock.XXXXXX")"
     printf '# repo\tcommit\torigin\n' > "$tmp"
-    for repo in cutefish; do
-        path="$CUTEFISH_SOURCE_DIR"
-        cf_verify_repo "$repo" "$path" || { rm -f "$tmp"; return 1; }
-        commit="$(git -C "$path" rev-parse HEAD)"
-        printf '%s\t%s\t%s\n' "$repo" "$commit" "$(cf_expected_repo_url "$repo")" >> "$tmp"
-    done
+    cf_verify_repo cutefish "$CUTEFISH_SOURCE_DIR" || { rm -f "$tmp"; return 1; }
+    commit="$(git -C "$CUTEFISH_SOURCE_DIR" rev-parse HEAD)"
+    printf '%s\t%s\t%s\n' cutefish "$commit" "$(cf_expected_repo_url cutefish)" >> "$tmp"
     for repo in "${CF_SELECTED_REPOS[@]}"; do
         path="$(cf_repo_path "$repo")"
         cf_verify_repo "$repo" "$path" || { rm -f "$tmp"; return 1; }
@@ -101,6 +98,7 @@ cf_reverse_local_patches() {
     [[ -d "$patch_dir" ]] || return 0
     while IFS= read -r -d '' patch; do
         repo="$(basename -- "$(dirname -- "$patch")")"
+        cf_is_selected_repo "$repo" || continue
         source="$(cf_repo_path "$repo")"
         [[ -d "$source/.git" ]] || cf_die "Patch refers to a missing checkout: $repo"
         if git -C "$source" apply --reverse --check "$patch" >/dev/null 2>&1; then
@@ -170,7 +168,7 @@ cf_apply_local_patches() {
     [[ -d "$dir" ]] || return 0
     while IFS= read -r -d '' patch; do
         repo="$(basename -- "$(dirname -- "$patch")")"
-        cf_is_selected_repo "$repo" || cf_die "Patch refers to a component that is not selected: $repo"
+        cf_is_selected_repo "$repo" || continue
         [[ -d "$(cf_repo_path "$repo")/.git" ]] || cf_die "Patch $patch refers to a missing checkout: $repo"
         if git -C "$(cf_repo_path "$repo")" apply --reverse --check "$patch" >/dev/null 2>&1; then
             cf_log "Patch already applied: ${repo}/$(basename -- "$patch")"

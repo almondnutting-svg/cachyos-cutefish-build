@@ -61,8 +61,8 @@ fi
 if sudo test -e "$BACKUP"; then
     sudo test -f "$BACKUP" && ! sudo test -L "$BACKUP" || cf_die "Display-manager snapshot path is not a regular file: $BACKUP"
     cf_read_dm_snapshot "$BACKUP" || cf_die "Existing display-manager snapshot is invalid; refusing to change systemd state: $BACKUP"
-    cf_validate_rollback_alias_state "$ALIAS" "$PREVIOUS_ALIAS_TARGET" || cf_die 'Display-manager alias changed since the original snapshot. Refusing to replace the user's current selection.'
-    cf_validate_rollback_default_target_state "$PREVIOUS_TARGET" || cf_die 'Systemd default target changed since the original snapshot. Refusing to replace the user's current selection.'
+    cf_validate_rollback_alias_state "$ALIAS" "$PREVIOUS_ALIAS_TARGET" || cf_die "Display-manager alias changed since the original snapshot. Refusing to replace the user's current selection."
+    cf_validate_rollback_default_target_state "$PREVIOUS_TARGET" || cf_die "Systemd default target changed since the original snapshot. Refusing to replace the user's current selection."
     cf_log "Keeping the original pre-Cutefish snapshot: $BACKUP"
 else
     previous_unit=''
@@ -107,9 +107,9 @@ sudo systemctl daemon-reload
 if [[ -L "$ALIAS" ]]; then
     current_target="$(basename -- "$(readlink -f -- "$ALIAS" 2>/dev/null || true)")"
     if [[ -n "$current_target" && "$current_target" != "$DM_SERVICE" ]]; then
-        cf_log "Disabling the previous display manager: $current_target"
+        cf_log "Disabling the previous display manager for next boot (keeping active session running): $current_target"
         CHANGES_STARTED=1
-        sudo systemctl disable --now "$current_target"
+        sudo systemctl disable "$current_target"
     fi
     # The original alias is already protected by the root-only snapshot. Remove
     # any residual alias now so systemctl can create Cutefish's service alias.

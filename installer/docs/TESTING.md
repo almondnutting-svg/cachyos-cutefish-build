@@ -1,17 +1,20 @@
 # Validation strategy
 
-## Local/static checks
+## Local/static and isolated integration checks
 
 ```bash
 ./tests/test-static.sh
+./tests/test-integration.sh
 ```
 
-The suite checks Bash syntax, profile/build-order consistency, Arch package and pkg-config mapping, path traversal rejection, symlink escape rejection, special-file rejection, file ownership fingerprints, legacy-manifest migration, ownership-ledger snapshot validation, workspace lock inheritance/concurrency, shallow Git fast-forward updates, DM snapshot parsing, and official Git origin validation. Tests use temporary directories and mocks; they do not modify `/usr`, pacman state, systemd or the active display manager.
+`tests/test-static.sh` checks Bash syntax, profile/build-order consistency, Arch package and pkg-config mapping (including `libxkbcommon`, `zlib-ng-compat` provider filtering, and `qtpaths6`), path traversal rejection, symlink escape rejection, special-file rejection, file ownership fingerprints, legacy-manifest migration, failed-elevation handling, real UID-0 `unshare -Ur` transaction/ledger checks, workspace lock inheritance/concurrency, shallow Git fast-forward updates, DM snapshot parsing, `cutefish-dm` PAM patch application, `00-prepare-cachyos.sh --dry-run`, and official Git origin validation.
 
-CI runs Bash syntax checks and ShellCheck. ShellCheck is recommended locally when available:
+`tests/test-integration.sh` runs `--help` checks across all entry points and executes an isolated `unshare -Urm` `userxattr` overlayfs suite over `/usr`, `/etc`, and `/var/lib` verifying real `pacman -Qo` collision checks, `/usr` + `/etc` staging, setuid stripping, upgrade replacement, user-modified `/etc` preservation, mid-transaction rollback, stale-transaction blocking, and `icons` manifest synthesis without altering the host system.
+
+CI runs both suites and ShellCheck at warning severity:
 
 ```bash
-shellcheck -x -S warning install.sh doctor.sh rollback.sh uninstall.sh recover.sh scripts/*.sh scripts/lib/*.sh tests/*.sh
+shellcheck -x -S warning ../scripts/00-prepare-cachyos.sh install.sh doctor.sh rollback.sh uninstall.sh recover.sh scripts/*.sh scripts/lib/*.sh tests/*.sh
 ```
 
 ## On-system checks

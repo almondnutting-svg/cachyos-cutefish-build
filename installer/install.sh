@@ -12,7 +12,7 @@ ENABLE_DM=0
 CF_TRUST_LEGACY_MANIFESTS=0
 usage() {
     cat <<'USAGE'
-Cutefish CachyOS Installer 0.1.4
+Cutefish CachyOS Installer 0.2.0
 
 Usage:
   ./install.sh [options]
@@ -43,7 +43,7 @@ only validated files into /usr with sudo.
 Cutefish DM is NOT enabled unless --enable-dm is explicitly supplied. A
 rollback snapshot is saved before any display-manager state is changed.
 Legacy path-only manifests are not trusted by default. Use
---trust-legacy-manifests only when migrating an installation made by 0.1.0-0.1.3.
+--trust-legacy-manifests only when migrating an installation made by 0.1.0-0.1.4.
 USAGE
 }
 
